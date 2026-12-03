@@ -43,8 +43,9 @@ class particleList {
     double calculateSystemNetStrangenessDensity();
     double calculateSystemNetElectricChargeDensity();
 
-    double findMuSFromNS(double T, double muB, double muQ, double nS);
-    void findMuSMuQFromNSNQ(double T, double muB, double nS,
+    bool findMuSFromNS(double T, double muB, double muQ, double nS,
+                       double &muS);
+    bool findMuSMuQFromNSNQ(double T, double muB, double nS,
                             double nQovernBRatio, double &muS, double &muQ);
     void calculateSystemEOS2DNS(double n_S, double mu_Q);
     void calculateSystemEOS2DNSNQ(double n_S, double nQovernB);

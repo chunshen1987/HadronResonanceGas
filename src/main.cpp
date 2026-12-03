@@ -42,15 +42,13 @@ int main() {
     }
     std::vector<std::vector<double>> points;
     double T, muB, muQ, muS;
-    filein >> T >> muB >> muQ >> muS;
-    while(!filein.eof()) {
-        std::vector<double> line;
-        line.push_back(T);
-        line.push_back(muB);
-        line.push_back(muQ);
-        line.push_back(muS);
-        points.push_back(line);
-        filein >> T >> muB >> muQ >> muS;
+    while (filein >> T >> muB >> muQ >> muS) {
+        points.push_back({T, muB, muQ, muS});
+    }
+    if (!filein.eof()) {
+        std::cout << "Error: malformed line in " << filename << " after "
+                  << points.size() << " points." << std::endl;
+        exit(1);
     }
     std::cout << "size = " << points.size() << std::endl;
     hadronList.calculateSystemEOSfromTable(points);

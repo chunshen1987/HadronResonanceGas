@@ -40,8 +40,9 @@ class particle {
     std::vector<double> decay_probability;
 
     int channelIdx_;
-    int trunOrder_;               // truncated order in the summation
-    std::vector<double> yieldCached;
+    int trunOrder_;               // max number of terms in the series
+    int nTerms_;                  // terms used at the current mu (<= trunOrder_)
+    std::vector<double> yieldCached;  // mu-independent series terms, size trunOrder_
 
  public:
     particle(int monval_in, std::string name_in, double mass_in,

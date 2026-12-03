@@ -88,3 +88,12 @@ The fixes for items 1, 2, 3, 4 and 7 are small and contained:
 3. Add an iteration cap or an interval-width exit to `findMuSMuQFromNSNQ`. Have the solvers return a status instead of calling `exit()`.
 4. Use the same number of series terms for n, e and P.
 5. Put `j >= 0` first in the sort condition.
+
+## Status
+
+Items 1, 2, 3, 4 and 7 were fixed on 2026-12-03 on branch `dev`, as listed below. Items 5, 6 and 8 and the nits are still open.
+
+- **1 and 4:** `nTerms_` is now recomputed on every call. A fermion with |μ| > m falls back to the Boltzmann term, consistently in n, e and P. The yield cache always holds all `trunOrder_` terms. Verified by computing the points μB = 0.5, 1.0, 0.5 at T = 0.15 GeV. In the old code, the second μB = 0.5 point came out with nB/T³ = 0.783 instead of 1.061. With the fix, both μB = 0.5 points are identical. The change to 5 yield terms shifts nB by about 1e-7 relative.
+- **2:** the reader now checks that the PDG file opened and that each record and decay line parsed, and `main` checks its input reads the same way. Without the table, the program now exits with an error instead of hanging.
+- **3:** the solvers return `bool` and cap their iterations. On failure they warn and use the closest bound. The drivers count the failed points and report the total.
+- **7:** the sort now checks `j >= 0` before indexing.

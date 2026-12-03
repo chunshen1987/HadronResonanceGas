@@ -27,6 +27,11 @@ void particleList::readParticlelistTable(string tableName) {
 // read in particle information from pdg data file
     cout << "Reading in particle resonance decay table...";
     ifstream resofile(tableName.c_str());
+    if (!resofile.is_open()) {
+        cout << endl << "Error: can not open the particle table file: "
+             << tableName << " (run from the repository root?)" << endl;
+        exit(1);
+    }
     int monval;
     string name;
     double mass, width;
@@ -37,21 +42,14 @@ void particleList::readParticlelistTable(string tableName) {
     int decayPart[5] = {0, 0, 0, 0, 0};
 
     int dummy_int;
-    while (1) {
-        resofile >> monval;
-        if (resofile.eof())
-            break;
-        resofile >> name;
-        resofile >> mass;
-        resofile >> width;
-        resofile >> gspin;
-        resofile >> baryon;
-        resofile >> strange;
-        resofile >> charm;
-        resofile >> bottom;
-        resofile >> gisospin;
-        resofile >> charge;
-        resofile >> decays;
+    while (resofile >> monval) {
+        resofile >> name >> mass >> width >> gspin >> baryon >> strange
+                 >> charm >> bottom >> gisospin >> charge >> decays;
+        if (!resofile) {
+            cout << endl << "Error: malformed particle entry for monval = "
+                 << monval << " in " << tableName << endl;
+            exit(1);
+        }
         partList.push_back(
             new particle(monval, name, mass, width, gspin, baryon, strange,
                          charm, bottom, gisospin, charge, decays));
@@ -72,6 +70,12 @@ void particleList::readParticlelistTable(string tableName) {
             resofile >> decayPart[2];
             resofile >> decayPart[3];
             resofile >> decayPart[4];
+            if (!resofile) {
+                cout << endl << "Error: malformed decay channel " << j
+                     << " for monval = " << monval << " in " << tableName
+                     << endl;
+                exit(1);
+            }
             decayNpart = abs(decayNpart);
 
             int* tempptr = new int[decayNpart];
@@ -95,6 +99,11 @@ void particleList::readParticlelistTable(string tableName) {
             delete [] tempptr;
         }
     }
+    if (!resofile.eof()) {
+        cout << endl << "Error: failed to read " << tableName
+             << " after monval = " << monval << endl;
+        exit(1);
+    }
     resofile.close();
     partList.erase(partList.begin());  // delete gamma
     cout << "done! Antiparticles are added!" << endl;
@@ -106,7 +115,7 @@ void particleList::sort_particle_list_in_particle_mass() {
     for (int i = 1; i < partList.size(); i++) {
         int k = i;
         int j = i - 1;
-        while (partList[k]->getMass() < partList[j]->getMass() && j >= 0) {
+        while (j >= 0 && partList[k]->getMass() < partList[j]->getMass()) {
             particle* temp = partList[j];
             partList[j] = partList[k];
             partList[k] = temp;
@@ -422,22 +431,32 @@ double particleList::calculateSystementropyDensity(double Temperature) {
 }
 
 
-double particleList::findMuSFromNS(double T, double muB, double muQ,
-                                   double nS) {
+//! Find muS such that the net strangeness density equals nS at the given
+//! (T, muB, muQ). Requires calculate_particle_yield() at temperature T
+//! beforehand. Returns false (and sets muS to the closer search bound) if
+//! there is no solution inside the search window.
+bool particleList::findMuSFromNS(double T, double muB, double muQ,
+                                 double nS, double &muS) {
     // the limit was set by Lambda mass = 1.116 GeV
     // muS + muB < m_Lambda and muB_max = 0.8 GeV
-    double muS_min = -0.15;
-    double muS_max = 0.35;
+    const double muS_low = -0.15;
+    const double muS_high = 0.35;
+    const int maxIter = 200;
+    double muS_min = muS_low;
+    double muS_max = muS_high;
     calculate_particle_yieldFugacity(T, muB, muS_min, muQ);
     double nS_min = calculateSystemNetStrangenessDensity();
     calculate_particle_yieldFugacity(T, muB, muS_max, muQ);
     double nS_max = calculateSystemNetStrangenessDensity();
     if ((nS - nS_min)*(nS - nS_max) > 0) {
-        cout << "No solution for nS = " << nS << " 1/fm^3, with T = "
+        cout << "Warning: no solution for nS = " << nS << " 1/fm^3, with T = "
              << T << " GeV, muB = " << muB << " GeV, muQ = " << muQ
-             << " GeV. nS_min(muS=-0.15GeV) = " << nS_min << " 1/fm^3, "
-             << "nS_max(muS=0.40GeV) = " << nS_max << " 1/fm^3." << endl;
-        exit(1);
+             << " GeV. nS_min(muS=" << muS_low << "GeV) = " << nS_min
+             << " 1/fm^3, nS_max(muS=" << muS_high << "GeV) = " << nS_max
+             << " 1/fm^3." << endl;
+        muS = (std::abs(nS - nS_min) < std::abs(nS - nS_max)
+               ? muS_low : muS_high);
+        return false;
     }
     double muS_mid = 0;
     double nS_mid = 0;
@@ -456,30 +475,35 @@ double particleList::findMuSFromNS(double T, double muB, double muQ,
             nS_min = nS_mid;
         }
         iter++;
-        if (iter > 1000) {
-            cout << "check : " << muS_mid << ", nS_mid = " << nS_mid
-                 << "muS_min = " << muS_min << ", muS_max = "
-                 << muS_max << ", nB = " << nB_mid << endl;
-        }
-    } while (std::abs(muS_max - muS_min) > 1e-10
+    } while (std::abs(muS_max - muS_min) > 1e-10 && iter < maxIter
              && (std::abs(nS_mid - nS) > 1e-8
                  || std::abs((nS_mid - nS)/(nB_mid + 1e-16)) > 1e-4));
-    return(muS_mid);
+    muS = muS_mid;
+    return true;
 }
 
 
-void particleList::findMuSMuQFromNSNQ(double T, double muB, double nS,
+//! Find (muS, muQ) such that the net strangeness density equals nS and
+//! nQ/nB equals nQovernBRatio at the given (T, muB). Requires
+//! calculate_particle_yield() at temperature T beforehand. Returns false
+//! if no solution is found; muS and muQ then hold the best estimate.
+bool particleList::findMuSMuQFromNSNQ(double T, double muB, double nS,
                                       double nQovernBRatio,
                                       double &muS, double &muQ) {
     if (std::abs(muB) < 1e-4) {
         muS = 0.;
         muQ = 0.;
-        return;
+        return true;
     }
-    double muQ_min = -0.1;
-    double muQ_max =  0.1;
-    double muS_min = findMuSFromNS(T, muB, muQ_min, nS);
-    double muS_max = findMuSFromNS(T, muB, muQ_max, nS);
+    const double muQ_low = -0.1;
+    const double muQ_high = 0.1;
+    const int maxIter = 200;
+    double muQ_min = muQ_low;
+    double muQ_max = muQ_high;
+    double muS_min = 0.;
+    double muS_max = 0.;
+    bool ok_min = findMuSFromNS(T, muB, muQ_min, nS, muS_min);
+    bool ok_max = findMuSFromNS(T, muB, muQ_max, nS, muS_max);
     calculate_particle_yieldFugacity(T, muB, muS_min, muQ_min);
     double nQ_min = calculateSystemNetElectricChargeDensity();
     double nB_min = std::abs(calculateSystemNetbaryonDensity());
@@ -490,23 +514,31 @@ void particleList::findMuSMuQFromNSNQ(double T, double muB, double nS,
     double r_min = nQ_min/(nB_min + 1e-16);
     double r_max = nQ_max/(nB_max + 1e-16);
     if ((nQovernBRatio - r_min)*(nQovernBRatio - r_max) > 0) {
-        cout << "No solution for nS = " << nS << " 1/fm^3, nQ/nB = "
+        cout << "Warning: no solution for nS = " << nS << " 1/fm^3, nQ/nB = "
              << nQovernBRatio << ", with T = "
              << T << " GeV, muB = " << muB << " GeV. "
-             << "nQ/nB(muQ=-0.1GeV) = " << r_min
+             << "nQ/nB(muQ=" << muQ_low << "GeV) = " << r_min
              << ", nQ = " << nQ_min << ", nB = " << nB_min
-             << ", nQ/nB(muQ=0.1GeV) = " << r_max
+             << ", nQ/nB(muQ=" << muQ_high << "GeV) = " << r_max
              << ", nQ = " << nQ_max << ", nB = " << nB_max
              << endl;
-        exit(1);
+        if (std::abs(nQovernBRatio - r_min) < std::abs(nQovernBRatio - r_max)) {
+            muQ = muQ_min;
+            muS = muS_min;
+        } else {
+            muQ = muQ_max;
+            muS = muS_max;
+        }
+        return false;
     }
     double muQ_mid = 0;
     double muS_mid = 0;
     double r_mid = 0;
+    bool ok_mid = true;
     int iter = 0;
     do {
         muQ_mid = (muQ_min + muQ_max)/2.;
-        muS_mid = findMuSFromNS(T, muB, muQ_mid, nS);
+        ok_mid = findMuSFromNS(T, muB, muQ_mid, nS, muS_mid);
         calculate_particle_yieldFugacity(T, muB, muS_mid, muQ_mid);
         double nQ_mid = calculateSystemNetElectricChargeDensity();
         double nB_mid = std::abs(calculateSystemNetbaryonDensity());
@@ -519,13 +551,18 @@ void particleList::findMuSMuQFromNSNQ(double T, double muB, double nS,
             r_min = r_mid;
         }
         iter++;
-        if (iter > 1000) {
-            cout << "ratio = " << r_mid << ", muQ = " << muQ_mid
-                 << ", nQ = " << nQ_mid << ", nB = " << nB_mid << endl;
-        }
-    } while (std::abs(r_mid - nQovernBRatio) > 1e-4);
+    } while (std::abs(r_mid - nQovernBRatio) > 1e-4
+             && std::abs(muQ_max - muQ_min) > 1e-10 && iter < maxIter);
     muS = muS_mid;
     muQ = muQ_mid;
+    bool converged = std::abs(r_mid - nQovernBRatio) <= 1e-4;
+    if (!converged) {
+        cout << "Warning: nQ/nB did not converge at T = " << T
+             << " GeV, muB = " << muB << " GeV: nQ/nB = " << r_mid
+             << " (target " << nQovernBRatio << "), muQ = " << muQ
+             << " GeV, muS = " << muS << " GeV." << endl;
+    }
+    return converged && ok_mid;
 }
 
 
@@ -728,6 +765,7 @@ void particleList::calculateSystemEOS2DNS(double n_S, double mu_Q) {
 
     std::vector<double> temp_ptr(nT, 0.);
     std::vector<double> muB_ptr(nmuB, 0.);
+    int nFailed = 0;
     for (int i = 0; i < nT; i++) {
         temp_ptr[i] = T_i + i*dT;
     }
@@ -745,7 +783,9 @@ void particleList::calculateSystemEOS2DNS(double n_S, double mu_Q) {
         calculate_particle_yield(temp_ptr[i], 0., 0., 0.);
         for (int j = 0; j < nmuB; j++) {
             int idx = i*nmuB + j;
-            double mu_S = findMuSFromNS(temp_ptr[i], muB_ptr[j], mu_Q, n_S);
+            double mu_S = 0.;
+            if (!findMuSFromNS(temp_ptr[i], muB_ptr[j], mu_Q, n_S, mu_S))
+                nFailed++;
             calculate_particle_yieldFugacity(temp_ptr[i], muB_ptr[j],
                                              mu_S, mu_Q);
             net_baryon_ptr[idx] = calculateSystemNetbaryonDensity();
@@ -759,6 +799,12 @@ void particleList::calculateSystemEOS2DNS(double n_S, double mu_Q) {
             //     << muB_ptr[j] << " GeV, muS = " << muS_ptr[idx] << " GeV, "
             //     << "nS = " << nS << endl;
         }
+    }
+
+    if (nFailed > 0) {
+        cout << "Warning: the chemical potential search failed at "
+             << nFailed << " grid points; they use the closest bound."
+             << endl;
     }
 
     // output EOS table
@@ -807,6 +853,7 @@ void particleList::calculateSystemEOS2DNSNQ(double n_S, double nQovernB) {
 
     std::vector<double> temp_ptr(nT, 0.);
     std::vector<double> muB_ptr(nmuB, 0.);
+    int nFailed = 0;
     for (int i = 0; i < nT; i++) {
         temp_ptr[i] = T_i + i*dT;
     }
@@ -827,8 +874,9 @@ void particleList::calculateSystemEOS2DNSNQ(double n_S, double nQovernB) {
             int idx = i*nmuB + j;
             double mu_S = 0.;
             double mu_Q = 0.;
-            findMuSMuQFromNSNQ(temp_ptr[i], muB_ptr[j], n_S, nQovernB,
-                               mu_S, mu_Q);
+            if (!findMuSMuQFromNSNQ(temp_ptr[i], muB_ptr[j], n_S, nQovernB,
+                                    mu_S, mu_Q))
+                nFailed++;
             calculate_particle_yieldFugacity(temp_ptr[i], muB_ptr[j],
                                              mu_S, mu_Q);
             net_baryon_ptr[idx] = calculateSystemNetbaryonDensity();
@@ -846,6 +894,12 @@ void particleList::calculateSystemEOS2DNSNQ(double n_S, double nQovernB) {
             //     << nQ << ", nQ/nB = " << nQ/(net_baryon_ptr[idx] + 1e-16)
             //     << endl;
         }
+    }
+
+    if (nFailed > 0) {
+        cout << "Warning: the chemical potential search failed at "
+             << nFailed << " grid points; they use the closest bound."
+             << endl;
     }
 
     // output EOS table
@@ -899,6 +953,7 @@ void particleList::calculateSystemEOS3DNS(double n_S) {
     std::vector<double> temp_ptr(nT, 0.);
     std::vector<double> muB_ptr(nmuB, 0.);
     std::vector<double> muQ_ptr(nmuQ, 0.);
+    int nFailed = 0;
     for (int i = 0; i < nT; i++) {
         temp_ptr[i] = T_i + i*dT;
     }
@@ -921,8 +976,10 @@ void particleList::calculateSystemEOS3DNS(double n_S) {
         for (int j = 0; j < nmuB; j++) {
             for (int k = 0; k < nmuQ; k++) {
                 int idx = i*nmuB*nmuQ + j*nmuQ + k;
-                double mu_S = findMuSFromNS(
-                        temp_ptr[i], muB_ptr[j], muQ_ptr[k], n_S);
+                double mu_S = 0.;
+                if (!findMuSFromNS(temp_ptr[i], muB_ptr[j], muQ_ptr[k], n_S,
+                                   mu_S))
+                    nFailed++;
                 calculate_particle_yieldFugacity(temp_ptr[i], muB_ptr[j],
                                                  mu_S, muQ_ptr[k]);
                 net_baryon_ptr[idx] = calculateSystemNetbaryonDensity();
@@ -939,6 +996,12 @@ void particleList::calculateSystemEOS3DNS(double n_S) {
                 //     << " GeV, " << "nS = " << nS << endl;
             }
         }
+    }
+
+    if (nFailed > 0) {
+        cout << "Warning: the chemical potential search failed at "
+             << nFailed << " grid points; they use the closest bound."
+             << endl;
     }
 
     // output EOS table
