@@ -91,9 +91,24 @@ The fixes for items 1, 2, 3, 4 and 7 are small and contained:
 
 ## Status
 
-Items 1, 2, 3, 4 and 7 were fixed on 2026-12-03 on branch `dev`, as listed below. Items 5, 6 and 8 and the nits are still open.
+Items 1–7 were fixed on 2026-12-03 on branch `dev`, as listed below. Item 8 and the nits are still open, apart from the Python shebangs, which are fixed.
 
 - **1 and 4:** `nTerms_` is now recomputed on every call. A fermion with |μ| > m falls back to the Boltzmann term, consistently in n, e and P. The yield cache always holds all `trunOrder_` terms. Verified by computing the points μB = 0.5, 1.0, 0.5 at T = 0.15 GeV. In the old code, the second μB = 0.5 point came out with nB/T³ = 0.783 instead of 1.061. With the fix, both μB = 0.5 points are identical. The change to 5 yield terms shifts nB by about 1e-7 relative.
 - **2:** the reader now checks that the PDG file opened and that each record and decay line parsed, and `main` checks its input reads the same way. Without the table, the program now exits with an error instead of hanging.
 - **3:** the solvers return `bool` and cap their iterations. On failure they warn and use the closest bound. The drivers count the failed points and report the total.
 - **7:** the sort now checks `j >= 0` before indexing.
+- **5:** all three scripts now read T, μB and μQ (dimensions and ranges) from the table instead of hard-coding them. The searches use the table's own T range, so the 2D script no longer goes to 0.20.
+- **6:**
+  - **e-grid cap:** the e-grids now stop at the largest e the table covers. That is 1.465 GeV/fm³ at T = 0.19 GeV, μB = 0 for the 1D and 2D scripts. The 3D grid keeps 0.6 GeV/fm³, which is inside the table's 0.612. The 1D and 2D grids keep their number of points, so their spacing changes. With the old 1D script, 535 of the 2000 rows were frozen at T_max.
+  - **Clamp reporting:** the binary searches now report when a target lies outside the table, beyond the search tolerance. Each script prints the total number of such points.
+  - **Newton bounds:** `Newton3D` now gives up as soon as a step leaves the table, and binary search takes over. From the default starting guess, the built-in check point (e = 0.6, nB = 0.4, nQ = 0) used to "converge" to an extrapolated point where e = 46.
+  - **2D maximum nB:** the 2D script now computes its maximum nB with the same spline the solver uses.
+
+### Found while fixing 5 and 6
+
+- **The original 2D script crashed** with the installed numpy. `f_p(...)[0]` returns arrays, so `np.savetxt` got a ragged list. It now uses scalar `.ev()` calls.
+- **The 3D (e, nB, nQ) grid contains points the table can't reach.** These points are now reported but still set to the boundary. In a coarse test (6 × 5 × 5 points), 42 of 150 were affected. They are of two kinds:
+  - **nB = 0 with nQ ≠ 0:** reaching these needs μB < 0, and the table starts at μB = 0.
+  - **The top nB row:** `nBmax` is the maximum over all μQ, so at most μQ values that nB can't be reached and μB is clamped at 0.8. The nB error there reaches about 2%.
+
+  Fixing this needs a design decision: either a non-rectangular (nB, nQ) grid, or C++ 3D tables that extend to negative μB.

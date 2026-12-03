@@ -6,3 +6,4 @@
 results/
 obj/
 tests/
+__pycache__/

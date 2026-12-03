@@ -37,4 +37,4 @@ There are no tests or linters.
   - `mapEOS_TmuB_to_enB.py <file> <mode>` handles the 2D case, with mode 0/1/2 = NEoS-B/BS/BQS.
   - `mapEOS_TmuBmuQ_to_enBnQ.py` does the 3D inversion with Newton's method, falling back to binary search. It writes `NEOS3D.bin` as float32 records.
 
-  These scripts **hard-code the grid dimensions** (n_T, n_muB, n_muQ, and the ranges) and the column order of the C++ output. If you change a driver's grid or output columns in C++, update the matching script.
+  These scripts read the grid dimensions and ranges from the table, but they **hard-code the column order** of the C++ output, so update the matching script if you change a driver's output columns. Each e-grid is capped at the largest e the table covers, and every script prints a warning with the number of points that fell outside the table and were set to its boundary.

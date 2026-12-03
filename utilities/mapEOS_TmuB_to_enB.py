@@ -1,4 +1,4 @@
-#/usr/bin/env python3
+#!/usr/bin/env python3
 # Copyright Chun Shen @ 2018
 
 import numpy as np
@@ -19,14 +19,26 @@ except:
 
 ACCURACY = 1e-6
 MAXITER  = 100
+
+
+def beyond(x, bound):
+    """
+        return True if x differs from the table boundary value by more
+        than the search tolerance, i.e. x really lies outside the table
+    """
+    return abs(x - bound) > max(ACCURACY*1e-2, ACCURACY*abs(x))
+
 hbarC    = 0.19733
 
 eos_table = np.loadtxt(EOS_table_file)
 
-n_muB = 801
-n_T   = 181
-muBarr = np.linspace(0, 0.8, n_muB)
-Tarr = np.linspace(0.01, 0.19, n_T)
+# grid dimensions and ranges are read from the table (T-major, then muB)
+Tarr   = np.unique(eos_table[:, 0])
+muBarr = np.unique(eos_table[:, 1])
+n_T    = len(Tarr)
+n_muB  = len(muBarr)
+TMIN, TMAX = Tarr[0], Tarr[-1]
+muBMIN, muBMAX = muBarr[0], muBarr[-1]
 
 T_table   = eos_table[:, 0].reshape(n_T, n_muB)
 muB_table = eos_table[:, 1].reshape(n_T, n_muB)
@@ -51,17 +63,21 @@ f_muQ = interpolate.RectBivariateSpline(Tarr, muBarr, muQ_table)
 
 
 def binary_search_1d(ed_local, muB_local):
+    """
+        return (T, clamped) at a given (e, muB); clamped is True if e lies
+        outside the table and T was set to the table boundary
+    """
     iteration = 0
-    T_min = 0.01; T_max = 0.20
-    e_low = f_e(T_min, muB_local)
-    e_up  = f_e(T_max, muB_local)
+    T_min = TMIN; T_max = TMAX
+    e_low = f_e.ev(T_min, muB_local)
+    e_up  = f_e.ev(T_max, muB_local)
     if (ed_local < e_low):
-        return(T_min)
+        return(T_min, beyond(ed_local, e_low))
     elif (ed_local > e_up):
-        return(T_max)
+        return(T_max, beyond(ed_local, e_up))
     else:
         T_mid = (T_max + T_min)/2.
-        e_mid = f_e(T_mid, muB_local)
+        e_mid = f_e.ev(T_mid, muB_local)
         abs_err = abs(e_mid - ed_local)
         rel_err = abs_err/abs(e_mid + ed_local + 1e-15)
         while (rel_err > ACCURACY and abs_err > ACCURACY*1e-2
@@ -71,29 +87,32 @@ def binary_search_1d(ed_local, muB_local):
             else:
                 T_min = T_mid
             T_mid = (T_max + T_min)/2.
-            e_mid = f_e(T_mid, muB_local)
+            e_mid = f_e.ev(T_mid, muB_local)
             abs_err = abs(e_mid - ed_local)
             rel_err = abs_err/abs(e_mid + ed_local + 1e-15)
             iteration += 1
-        return(T_mid)
+        return(T_mid, False)
 
 
 def binary_search_2d(ed_local, nB_local):
+    """
+        return (T, muB, clamped) at a given (e, nB); clamped is True if
+        (e, nB) lies outside the table and was set to its boundary
+    """
     iteration = 0
-    muB_min = 0.0; muB_max = 0.8
-    T_min = 0.01; T_max = 0.20
-    T_max = binary_search_1d(ed_local, muB_min)
-    nB_min = f_nB(T_max, muB_min)
-    T_min = binary_search_1d(ed_local, muB_max)
-    nB_max = f_nB(T_min, muB_max)
+    muB_min = muBMIN; muB_max = muBMAX
+    T_max, clamped_low = binary_search_1d(ed_local, muB_min)
+    nB_min = f_nB.ev(T_max, muB_min)
+    T_min, clamped_up = binary_search_1d(ed_local, muB_max)
+    nB_max = f_nB.ev(T_min, muB_max)
     if (nB_local < nB_min):
-        return(T_max, muB_min)
+        return(T_max, muB_min, clamped_low or beyond(nB_local, nB_min))
     elif (nB_local > nB_max):
-        return(T_min, muB_max)
+        return(T_min, muB_max, clamped_up or beyond(nB_local, nB_max))
     else:
         muB_mid = (muB_min + muB_max)/2.
-        T_mid = binary_search_1d(ed_local, muB_mid)
-        nB_mid = f_nB(T_mid, muB_mid)
+        T_mid, clamped = binary_search_1d(ed_local, muB_mid)
+        nB_mid = f_nB.ev(T_mid, muB_mid)
         abs_err = abs(nB_mid - nB_local)
         rel_err = abs_err/abs(nB_mid + nB_local + 1e-15)
         while (rel_err > ACCURACY and abs_err > ACCURACY*1e-2
@@ -103,28 +122,36 @@ def binary_search_2d(ed_local, nB_local):
             else:
                 muB_min = muB_mid
             muB_mid = (muB_max + muB_min)/2.
-            T_mid = binary_search_1d(ed_local, muB_mid)
-            nB_mid = f_nB(T_mid, muB_mid)
+            T_mid, clamped = binary_search_1d(ed_local, muB_mid)
+            nB_mid = f_nB.ev(T_mid, muB_mid)
             abs_err = abs(nB_mid - nB_local)
-            rel_err = abs_err/abs(nB_mid + nB_local)
+            rel_err = abs_err/abs(nB_mid + nB_local + 1e-15)
             iteration += 1
-        return(T_mid, muB_mid)
+        return(T_mid, muB_mid, clamped)
 
 
 def invert_EOS_tables(ed_local, nB_local):
-    T_local, muB_local = binary_search_2d(ed_local, nB_local)
-    P_local            = f_p(T_local, muB_local)[0]
-    muS_local          = f_muS(T_local, muB_local)[0]
-    muQ_local          = f_muQ(T_local, muB_local)[0]
-    return(ed_local, nB_local ,P_local, T_local,
-           muB_local, muS_local, muQ_local)
+    T_local, muB_local, clamped = binary_search_2d(ed_local, nB_local)
+    P_local            = float(f_p.ev(T_local, muB_local))
+    muS_local          = float(f_muS.ev(T_local, muB_local))
+    muQ_local          = float(f_muQ.ev(T_local, muB_local))
+    return((ed_local, nB_local, P_local, T_local,
+            muB_local, muS_local, muQ_local), clamped)
 
 #T_local, muB_local = binary_search_2d(1.0, 0.02)
 #print(T_local, muB_local, f_e(T_local, muB_local), f_nB(T_local, muB_local))
 
+# the e grid stops at the largest e the table covers at nB = 0,
+# e(T_max, muB_min); above it, small nB would need T > T_max
 Ne = 200
-ed_list = np.linspace(1e-2, 2, Ne)
-nBmax_list = np.interp(ed_list, ed_table[:, 800], nB_table[:, 800])
+ED_MAX = float(f_e.ev(TMAX, muBMIN))
+print("e grid: [1e-2, {:.4f}] GeV/fm^3 (table T range: [{}, {}] GeV)".format(
+      ED_MAX, TMIN, TMAX))
+ed_list = np.linspace(1e-2, ED_MAX, Ne)
+# largest nB at each e is reached at muB_max; evaluate it with the same
+# interpolator the search uses so the top grid point stays inside the table
+nBmax_list = np.array([f_nB.ev(binary_search_1d(e_i, muBMAX)[0], muBMAX)
+                       for e_i in ed_list])
 NnB = 200
 
 # generate tables
@@ -132,10 +159,16 @@ print("Generating table ... ")
 
 # generate the grid arrays
 output = []
+n_clamped = 0
 for i, e_i in enumerate(ed_list):
     nB_list = np.linspace(0.0, nBmax_list[i], NnB)
     for j, nB_j in enumerate(nB_list):
-        output.append(invert_EOS_tables(e_i, nB_j))
+        row, clamped = invert_EOS_tables(e_i, nB_j)
+        output.append(row)
+        n_clamped += clamped
+if n_clamped > 0:
+    print("Warning: {} of {} points lie outside the table and were set to "
+          "its boundary.".format(n_clamped, len(output)))
 
 # save to files
 np.savetxt("NEOS_converted.dat", output, fmt='%.6e', delimiter="  ",
