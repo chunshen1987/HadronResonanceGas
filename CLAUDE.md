@@ -16,6 +16,8 @@ cd src && make install    # also copies the binary to the repo root (INSTPATH = 
 cd src && make distclean  # remove binary and obj/
 ```
 
+The makefile does not track header dependencies. After changing a `.h` file, run `make distclean` before `make`.
+
 **Run from the repo root.** Input paths are relative (`EOS/pdg-*.dat`), and output files (`EOS_*.dat`, `EOS_table.dat`, …) are written to the current directory. `*.dat` and `*.e` are git-ignored, except for the tracked `EOS/pdg-*.dat` tables.
 
 There is no CLI or config file. You choose what to compute by editing `src/main.cpp`: the particle table (`pdg-urqmd_v3.3+.dat`, `pdg-s95pv1.dat`, `pdg-SMASH.dat`) and which `particleList::calculateSystemEOS*` driver to call. Several drivers are left commented out there. The current `main` reads `Latin_HPC_points4D.txt` (columns `T muB muQ muS`, in GeV; the file is not in the repo) and calls `calculateSystemEOSfromTable`.

@@ -91,7 +91,7 @@ The fixes for items 1, 2, 3, 4 and 7 are small and contained:
 
 ## Status
 
-Items 1–7 were fixed on 2026-12-03 on branch `dev`, as listed below. Item 8 and the nits are still open, apart from the Python shebangs, which are fixed.
+All items (1–8) and all the nits were fixed on 2026-12-03 on branch `dev`, as listed below.
 
 - **1 and 4:** `nTerms_` is now recomputed on every call. A fermion with |μ| > m falls back to the Boltzmann term, consistently in n, e and P. The yield cache always holds all `trunOrder_` terms. Verified by computing the points μB = 0.5, 1.0, 0.5 at T = 0.15 GeV. In the old code, the second μB = 0.5 point came out with nB/T³ = 0.783 instead of 1.061. With the fix, both μB = 0.5 points are identical. The change to 5 yield terms shifts nB by about 1e-7 relative.
 - **2:** the reader now checks that the PDG file opened and that each record and decay line parsed, and `main` checks its input reads the same way. Without the table, the program now exits with an error instead of hanging.
@@ -112,3 +112,22 @@ Items 1–7 were fixed on 2026-12-03 on branch `dev`, as listed below. Item 8 an
   - **The top nB row:** `nBmax` is the maximum over all μQ, so at most μQ values that nB can't be reached and μB is clamped at 0.8. The nB error there reaches about 2%.
 
   Fixing this needs a design decision: either a non-rectangular (nB, nQ) grid, or C++ 3D tables that extend to negative μB.
+- **8:** the μ-derivative helpers are fixed, not deleted:
+  - `calculate_dndmu` now uses m² and divides by ħc³.
+  - `calculate_deoverTdmu` now includes the 1/T² factor.
+  - `calculate_dsdmu` now computes d(e/T)/dμ − (μ/T)·dn/dμ.
+  - The declaration of `getbulkvisCoefficients`, which was never defined, is removed.
+
+  For a proton (T = 0.15 GeV, μ = 0.5 GeV, and T = 0.10 GeV, μ = 0) and for a light test fermion (m = 0.3 GeV, T = 0.15 GeV, μ = 0.2 GeV), all four derivatives match central finite differences to about 1e-9 relative. ds/dμ also satisfies the Maxwell relation ds/dμ = dn/dT.
+- **Nits:**
+  - The `P/T^3` output headers now read `P/T^4`.
+  - The `findMuSFromNS` message now prints the actual bounds (fixed with item 3).
+  - The shebangs were fixed with item 5.
+  - `particleList` now deletes its particles, including the gamma it removes from the list, and can no longer be copied, so no particle is deleted twice. Creating and destroying the lists for all three PDG tables runs cleanly.
+
+### Found while fixing 8 and the nits
+
+- **In `pdg-SMASH.dat`, K₁(1270)⁰/⁺ and their antiparticles decay partly into heavier states:** K₀*(1430) (10311, 10321) and 10221. `calculate_particle_decay_probability` assumes that every daughter comes earlier in the mass-sorted list, so those channels, about 31% of K₁'s branching ratio, are left out of K₁'s decay probabilities. It also prints 434 `decay:` debug lines.
+
+  This does not affect the EoS. The decay probabilities only feed `calculate_particle_decays` (stable yields after decays) and the legacy partial-chemical-equilibrium code. A fix would compute the decay probabilities recursively, or in an order based on the decay chain rather than on mass. The urqmd and s95pv1 tables are not affected.
+- **`src/GNUmakefile` has no header dependencies**, so changing a `.h` file does not rebuild the `.cpp` files that include it. Run `make distclean` before `make` after changing a header.

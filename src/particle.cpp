@@ -183,23 +183,27 @@ double particle::calculateEntropydensity(double Temperature) {
 }
 
 
-//! calculate the first order derivative dn/dmu [1/GeV]
+// The mu-derivatives below are taken at fixed T and use the chemical
+// potential mu_ and the number of terms nTerms_ from the last call to
+// calculateChemicalpotential (e.g. via calculateParticleYield).
+
+//! calculate the first order derivative dn/dmu [1/(GeV fm^3)]
 double particle::calculate_dndmu(double Temperature) {
     double results;
     results = 0.0;
-    double prefactor = gspin/(2*M_PI*M_PI)*mass;
+    double prefactor = gspin/(2*M_PI*M_PI)*mass*mass;
     for (int j = 0; j < nTerms_; j++) {
         double arg = (j+1)*mass/Temperature;
         double lambda = exp(mu_/Temperature);
         results +=
             pow((-1.0)*sign, j)*pow(lambda, j+1)*gsl_sf_bessel_Kn(2, arg);
     }
-    results = results*prefactor;
+    results = results*prefactor/pow(hbarC, 3);
     return(results);
 }
 
 
-//! calculate the first order derivative d(P/T)/dmu [1/(GeV fm^3)]
+//! calculate the first order derivative d(P/T)/dmu = n/T [1/(GeV fm^3)]
 double particle::calculate_dPoverTdmu(double Temperature) {
     double results;
     results = 0.0;
@@ -207,8 +211,8 @@ double particle::calculate_dPoverTdmu(double Temperature) {
     for (int j = 0; j < nTerms_; j++) {
         double arg = (j+1)*mass/Temperature;
         double lambda = exp(mu_/Temperature);
-       results += (pow((-1.0)*sign, j)*pow(lambda, j+1)/(j+1)
-                   *gsl_sf_bessel_Kn(2, arg));
+        results += (pow((-1.0)*sign, j)*pow(lambda, j+1)/(j+1)
+                    *gsl_sf_bessel_Kn(2, arg));
     }
     results = results*prefactor/pow(hbarC, 3);
     return(results);
@@ -219,7 +223,8 @@ double particle::calculate_dPoverTdmu(double Temperature) {
 double particle::calculate_deoverTdmu(double Temperature) {
     double results;
     results = 0.0;
-    double prefactor = gspin/(2*M_PI*M_PI)*pow(mass, 4);
+    double prefactor = (gspin/(2*M_PI*M_PI)*pow(mass, 4)
+                        /(Temperature*Temperature));
     for (int j = 0; j < nTerms_; j++) {
         double arg = (j+1)*mass/Temperature;
         double lambda = exp(mu_/Temperature);
@@ -233,10 +238,11 @@ double particle::calculate_deoverTdmu(double Temperature) {
 
 
 //! calculate the first order derivative ds/dmu [1/(GeV fm^3)]
+//! s = (e + P - mu n)/T and dP/dmu = n give
+//! ds/dmu = d(e/T)/dmu - (mu/T) dn/dmu
 double particle::calculate_dsdmu(double Temperature) {
-    double dPoverTdmu = calculate_dPoverTdmu(Temperature);
     double deoverTdmu = calculate_deoverTdmu(Temperature);
     double dndmu = calculate_dndmu(Temperature);
-    double dsdmu = dPoverTdmu - yield - mu_*dndmu + deoverTdmu;
+    double dsdmu = deoverTdmu - mu_/Temperature*dndmu;
     return(dsdmu);
 }

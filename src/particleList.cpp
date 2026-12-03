@@ -19,6 +19,9 @@ particleList::particleList(string particleTableName) {
 }
 
 particleList::~particleList() {
+    // stable_particle_list only holds pointers that are also in partList
+    for (auto p : partList)
+        delete p;
     partList.clear();
     stable_particle_list.clear();
 }
@@ -105,7 +108,8 @@ void particleList::readParticlelistTable(string tableName) {
         exit(1);
     }
     resofile.close();
-    partList.erase(partList.begin());  // delete gamma
+    delete partList.front();           // delete gamma
+    partList.erase(partList.begin());
     cout << "done! Antiparticles are added!" << endl;
     cout << "There are totally " << partList.size() << " particles." << endl;
     return;
@@ -723,7 +727,7 @@ void particleList::calculateSystemEOS2D(double mu_S, double mu_Q) {
     ostringstream EOSfilename;
     EOSfilename << "./EOS2D_muS_" << mu_S << "_muQ_" << mu_Q << ".dat";
     ofstream output(EOSfilename.str().c_str());
-    output << "# T [GeV]  muB [GeV]  e/T^4  nB/T^3  s/T^3  P/T^3  "
+    output << "# T [GeV]  muB [GeV]  e/T^4  nB/T^3  s/T^3  P/T^4  "
            << "nS/T^3  nQ/T^3" << endl;
     for (int i = 0; i < nT; i++) {
         double T3 = pow(temp_ptr[i], 3);
@@ -811,7 +815,7 @@ void particleList::calculateSystemEOS2DNS(double n_S, double mu_Q) {
     ostringstream EOSfilename;
     EOSfilename << "./EOS2D_nS_" << n_S << "_muQ_" << mu_Q << ".dat";
     ofstream output(EOSfilename.str().c_str());
-    output << "# T [GeV]  muB [GeV]  e/T^4  nB/T^3  s/T^3  P/T^3  "
+    output << "# T [GeV]  muB [GeV]  e/T^4  nB/T^3  s/T^3  P/T^4  "
            << "muS [GeV]  nQ/T^3" << endl;
     for (int i = 0; i < nT; i++) {
         double T3 = pow(temp_ptr[i], 3);
@@ -906,7 +910,7 @@ void particleList::calculateSystemEOS2DNSNQ(double n_S, double nQovernB) {
     ostringstream EOSfilename;
     EOSfilename << "./EOS2D_nS_" << n_S << "_nQovernB_" << nQovernB << ".dat";
     ofstream output(EOSfilename.str().c_str());
-    output << "# T [GeV]  muB [GeV]  e/T^4  nB/T^3  s/T^3  P/T^3  "
+    output << "# T [GeV]  muB [GeV]  e/T^4  nB/T^3  s/T^3  P/T^4  "
            << "muS [GeV]  muQ [GeV]" << endl;
     for (int i = 0; i < nT; i++) {
         double T3 = pow(temp_ptr[i], 3);
@@ -1008,7 +1012,7 @@ void particleList::calculateSystemEOS3DNS(double n_S) {
     ostringstream EOSfilename;
     EOSfilename << "./EOS3D_nS_" << n_S << ".dat";
     ofstream output(EOSfilename.str().c_str());
-    output << "# T [GeV]  muB [GeV]  muQ [GeV] e/T^4  nB/T^3  s/T^3  P/T^3  "
+    output << "# T [GeV]  muB [GeV]  muQ [GeV] e/T^4  nB/T^3  s/T^3  P/T^4  "
            << "muS [GeV]  nQ/T^3" << endl;
     for (int i = 0; i < nT; i++) {
         double T3 = pow(temp_ptr[i], 3);

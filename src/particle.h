@@ -98,7 +98,6 @@ class particle {
     double calculate_dPoverTdmu(double Temperature);
     double calculate_dndmu(double Temperature);
 
-    void getbulkvisCoefficients(double Tdec, double* bulkvisCoefficients);
 };
 
 #endif  // SRC_PARTICLE_H_

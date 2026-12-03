@@ -21,6 +21,9 @@ class particleList {
  public:
     particleList(string particleTableName);
     ~particleList();
+    // owns the particle objects: forbid copies to avoid double deletion
+    particleList(const particleList&) = delete;
+    particleList& operator=(const particleList&) = delete;
     int getParticlelistSize() {return(partList.size());}
     void readParticlelistTable(string tableName);
     void sort_particle_list_in_particle_mass();
