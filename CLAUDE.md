@@ -1,0 +1,39 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+## Overview
+
+Computes the equation of state (EoS) of a non-interacting hadron resonance gas (HRG) from a PDG-style particle/decay table. A C++ driver produces EoS tables over (T, μB, μQ, μS); Python scripts in `utilities/` invert those tables to (e, nB, nQ) grids for use in hydrodynamics codes.
+
+## Build & run
+
+The build uses `src/GNUmakefile` (requires GSL via `gsl-config` and an OpenMP-capable g++; the compiler is hard-coded as `CC := g++-13`, so change it if that binary is missing).
+
+```bash
+cd src && make            # builds src/HadronResonanceGas.e (objects in src/obj/)
+cd src && make install    # also copies the binary to the repo root (INSTPATH = ../)
+cd src && make distclean  # remove binary and obj/
+```
+
+**Run from the repo root.** Input paths are relative (`EOS/pdg-*.dat`), and output files (`EOS_*.dat`, `EOS_table.dat`, …) are written to the current directory. `*.dat` and `*.e` are git-ignored, except for the tracked `EOS/pdg-*.dat` tables.
+
+There is no CLI or config file. You choose what to compute by editing `src/main.cpp`: the particle table (`pdg-urqmd_v3.3+.dat`, `pdg-s95pv1.dat`, `pdg-SMASH.dat`) and which `particleList::calculateSystemEOS*` driver to call. Several drivers are left commented out there. The current `main` reads `Latin_HPC_points4D.txt` (columns `T muB muQ muS`, in GeV; the file is not in the repo) and calls `calculateSystemEOSfromTable`.
+
+There are no tests or linters.
+
+## Architecture
+
+- **`particle`** (`src/particle.{h,cpp}`) holds one hadron species. It computes thermal density, e, P and s with the Boltzmann-Bessel series Σₙ (∓1)ⁿ⁻¹/n · λⁿ · Kᵥ(n m/T), truncated at `trunOrder_` (5). Particles with `baryon == 0` are bosons and all others are fermions (`sign`). μ = B·μB + S·μS + Q·μQ. `calculateParticleYield` caches the μ-independent Bessel terms in `yieldCached`, so `calculateParticleYieldFugacity` can be reused when only μ changes at fixed T (the inversion/root-finding paths rely on this). The `calculateChemicalpotential` function has a quirk: when |μ| > m for a fermion, it sets `trunOrder_ = 1`, which zeroes that species from then on.
+- **`particleList`** (`src/particleList.{h,cpp}`) owns all species and does most of the work:
+  - It reads the PDG table. Each particle line is followed by its decay-channel lines. **Antibaryons are generated automatically** (monval → −monval, with conjugated quantum numbers), so the tables list only particles.
+  - System quantities (e, P, s, nB, nS, nQ) are OpenMP reductions over species, in physical units (GeV/fm³, 1/fm³) with ħc = 0.19733.
+  - The `calculateSystemEOS*` drivers cover different grids and constraints, and each writes its own file. 1D T scans run at fixed μ. `2D` covers (T, μB). `2DNS` imposes nS = 0 via `findMuSFromNS`. `2DNSNQ` imposes nS and nQ/nB via `findMuSMuQFromNSNQ`. `3DNS` covers (T, μB, μQ) with nS fixed. `fromTable` takes arbitrary points. The default grid is T ∈ [0.01, 0.19] GeV with 181 points. Most multi-D outputs are dimensionless (e/T⁴, n/T³, …), so check the header line each driver writes.
+  - The decay-probability and partial-chemical-equilibrium code paths (`calculate_particle_chemical_potential`, `Chemical_potential`, `Table2D`) are legacy. They read `EOS/EOS_particletable.dat` and chemical-potential tables that are not in the repo.
+- **`Arsenal`** contains generic numerical helpers (interpolation, Simpson and Gauss quadrature, table inversion, binary search, string parsing). **`Stopwatch.h`** is used for timing.
+- **`utilities/*.py`** (numpy/scipy, plus joblib for the 3D one) post-process the C++ output tables:
+  - `mapEOS_T_to_e.py` maps a 1D T-table to an e-table.
+  - `mapEOS_TmuB_to_enB.py <file> <mode>` handles the 2D case, with mode 0/1/2 = NEoS-B/BS/BQS.
+  - `mapEOS_TmuBmuQ_to_enBnQ.py` does the 3D inversion with Newton's method, falling back to binary search. It writes `NEOS3D.bin` as float32 records.
+
+  These scripts **hard-code the grid dimensions** (n_T, n_muB, n_muQ, and the ranges) and the column order of the C++ output. If you change a driver's grid or output columns in C++, update the matching script.
