@@ -37,6 +37,7 @@ There are no tests or linters.
 - **`utilities/*.py`** (numpy/scipy, plus joblib for the 3D one) post-process the C++ output tables:
   - `mapEOS_T_to_e.py` maps a 1D T-table to an e-table.
   - `mapEOS_TmuB_to_enB.py <file> <mode>` handles the 2D case, with mode 0/1/2 = NEoS-B/BS/BQS.
+  - `filter_SMASH_pdg.py <in> <out> [chosen_particles]` rebuilds `EOS/pdg-SMASH.dat` from a full SMASH table, such as iSS's `iSS_tables/pdg-SMASH.dat`. It keeps the photon and light-flavor hadrons and drops leptons and charm and bottom states. Using a full table directly is wrong, because the loader includes every entry and treats all non-baryons as bosons.
   - `mapEOS_TmuBmuQ_to_enBnQ.py` does the 3D inversion with Newton's method, falling back to binary search. It writes `NEOS3D.bin` as float32 records.
 
   These scripts read the grid dimensions and ranges from the table, but they **hard-code the column order** of the C++ output, so update the matching script if you change a driver's output columns. Each e-grid is capped at the largest e the table covers, and every script prints a warning with the number of points that fell outside the table and were set to its boundary.
