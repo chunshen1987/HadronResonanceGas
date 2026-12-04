@@ -57,6 +57,8 @@ void HRGThermo::evaluate(const double mu[3], State &state,
         double sum_n = 0., sum_P = 0., sum_e = 0., sum_dn = 0.;
         for (int k = 1; k <= nTerms; k++) {
             f *= f1;
+            // the k-th term is at most f1^(k-1) times the first
+            if (k > 1 && std::abs(f) < 1e-16*std::abs(f1)) break;
             const double x = k*m/T;
             const double K1 = K1s_[i*nTerms_ + k - 1];
             const double K2 = K2s_[i*nTerms_ + k - 1];

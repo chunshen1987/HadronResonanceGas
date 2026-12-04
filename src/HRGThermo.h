@@ -14,8 +14,16 @@ struct HadronSpecies {
     int B, Q, S;    // baryon number, electric charge, strangeness
 };
 
+//! the number of terms of the quantum-statistics series. 20 terms are
+//! converged to 1e-4 in every density for e <= 1 GeV/fm^3 and every species
+//! at least 30 MeV (bosons) or 10 MeV (fermions) below its mass
+//! (doc/2026-12-04-hrg4d-fibered-grid-and-series.md). iSS sums the same
+//! number of terms for the particle yields.
+constexpr int kHRGSeriesTerms = 20;
+
 //! Thermodynamics of a non-interacting hadron gas with the same series as
 //! particle.cpp (up to nTerms terms; one term for a fermion with |mu| > m).
+//! A species stops early once its terms fall below 1e-16 of its first.
 //! All quantities are in natural units: T, mu [GeV], e, P [GeV^4],
 //! n [GeV^3]. Charges are ordered (B, Q, S). An object caches the Bessel
 //! functions of one temperature, so use one object per thread.
@@ -29,7 +37,7 @@ class HRGThermo {
     };
 
     explicit HRGThermo(const std::vector<HadronSpecies> &species,
-                       int nTerms = 5);
+                       int nTerms = kHRGSeriesTerms);
 
     //! cache the Bessel functions K_1, K_2 (scaled by exp(x)) at T
     void setTemperature(double T);

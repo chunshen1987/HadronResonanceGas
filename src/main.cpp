@@ -35,11 +35,13 @@ int main() {
     // 4D grid in (T, muB, muQ, muS), each axis {min, max, n} in GeV
     //hadronList.calculateSystemEOS4D({0.01, 0.19, 19}, {-0.8, 0.8, 33},
     //                                {-0.1, 0.1, 11}, {-0.2, 0.2, 11});
-    // 4D inversion to (e, nB, nQ, nS): tables for iSS (EOS_to_use = 20),
-    // grid in iSS's tilde variables (T~, muB~, muQ~, muS~), each {min, max, n}
-    // (1.6M nodes, ~8 min on 10 cores; see doc/2026-12-03-eos4d-inversion.md)
-    //hadronList.invertSystemEOS4D({0.06, 0.16, 41}, {-0.6, 0.6, 61},
-    //                             {-0.1, 0.1, 21}, {-0.3, 0.3, 31}, "HRG4D");
+    // 4D inversion to (e, nB, nQ, nS): the table for iSS (EOS_to_use = 20,
+    // iSS_tables/EOS_tables/HRG4D-<list>.bin), on a grid in ln e and charge
+    // coordinates that cover |muB| <= 0.8, |muQ| <= 0.10, |muS| <= 0.30 GeV
+    // at each e; the defaults are e in [0.01, 1] GeV/fm^3 and
+    // 30 x 45 x 17 x 37 nodes (about 25 min on 10 cores; see
+    // doc/2026-12-04-hrg4d-grid-scheme.md)
+    //hadronList.invertSystemEOS4D();
     // the lower-dimensional HRG tables in iSS_tables/EOS_tables/ (name
     // them HRGEOS_PST-<list>.dat etc. for iSS); defaults match iSS's grids
     //hadronList.invertSystemEOS_PST({1e-3, 2.0, 2000}, "HRGEOS_PST.dat");
@@ -53,8 +55,8 @@ int main() {
     // an EoS table above, for iSS_tables/deltaf_tables/<afterburner>/
     //hadronList.writeDeltafCoefficients2D("HRGNEOS_BQS.dat",
     //    "NEoSBQS_CE_deltafCoeff.dat", "NEoSBQS_22mom_deltafCoeff.dat");
-    //hadronList.writeDeltafCoefficients4D("HRG4D",
-    //    "NEoS4D_CE_deltafCoeff.bin", "NEoS4D_22mom_deltafCoeff.bin");
+    //hadronList.writeDeltafCoefficients4D("HRG4D.bin",
+    //    "HRG4D_CE_deltafCoeff.bin", "HRG4D_22mom_deltafCoeff.bin");
 
     // read in external tables
     string filename = "Latin_HPC_points4D.txt";

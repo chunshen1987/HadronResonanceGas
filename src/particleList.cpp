@@ -9,6 +9,7 @@
 
 #include <sys/stat.h>
 #include <algorithm>
+#include <array>
 
 #include "particleList.h"
 #include "DeltafCoefficients.h"
@@ -772,135 +773,261 @@ std::vector<HadronSpecies> particleList::getHadronSpecies() const {
 }
 
 
-//! Invert the EoS on the grid that iSS's EOS_4D class reads
-//! (iSS_tables/EOS_tables/HRG4D/, EOS_to_use = 20).
-//!
-//! The grid is uniform in the "tilde" variables iSS computes from
-//! (e, nB, nQ, nS), with e, n in natural units (e*hbarc^3, n*hbarc^3):
-//!   T~ = (12 e/(19 pi^2))^(1/4)
-//!   (muB~, muQ~, muS~) = M (nB, nQ, nS)/T~^2,
-//!   M = [[5, -1, 2], [-1, 2, -1], [2, -1, 2]]
-//! At every grid node this solves for (T, muB, muQ, muS) and writes five
-//! binary float32 files HRG_{t,p,mub,muq,mus}_b.dat into outputDir:
-//! a 12-float header {muB~0, muQ~0, muS~0, T~0, dmuB~, dmuQ~, dmuS~, dT~,
-//! NmuB, NmuQ, NmuS, NT}, then the values with muB~ fastest and T~
-//! slowest. T and mu are in GeV and P in GeV/fm^3.
-//!
-//! Nodes whose densities no hadron gas reaches with every |mu_i| <=
-//! m_i - muMargin (e.g. large nB at small e) get the closest allowed
-//! solution; their number is reported.
-void particleList::invertSystemEOS4D(const GridAxis &T_tilde,
-                                     const GridAxis &muB_tilde,
-                                     const GridAxis &muQ_tilde,
-                                     const GridAxis &muS_tilde,
-                                     string outputDir, double muMargin) {
-    const GridAxis* axes[4] = {&T_tilde, &muB_tilde, &muQ_tilde, &muS_tilde};
-    const char* names[4] = {"T_tilde", "muB_tilde", "muQ_tilde", "muS_tilde"};
-    for (int i = 0; i < 4; i++) {
-        if (axes[i]->n < 2 || !(axes[i]->max > axes[i]->min)) {
-            cout << "Error: invertSystemEOS4D: the " << names[i] << " grid "
-                 << "needs at least two points and max > min (iSS requires "
-                 << "a positive spacing)." << endl;
-            exit(1);
+namespace {
+
+//! The HRG4D table format (version 3), read by iSS's EOS_4D class
+//! (EOS_to_use = 20). A file holds, all in float32:
+//!   a 16-value header {version = 3, m_N [GeV], Nx, number of blocks,
+//!                      x0, zB0, zQ0, zS0, dx, dzB, dzQ, dzS,
+//!                      Nx, NzB, NzQ, NzS},
+//!   Nx 3x3 matrices G (row-major, one per x node),
+//!   then the blocks, one value per grid node.
+//! The grid is uniform in x = ln(e/(GeV/fm^3)) and in
+//!   z_b = sum_a y_a G_ab(x),   y = m_N (nB, nQ, nS)/e,
+//! with e in GeV/fm^3, n in 1/fm^3, and G(x) linear in x between the x
+//! nodes. G(x) maps the scaled densities of the chemical-potential box
+//! onto about [-1, 1]^3 at each e. Within a block zB varies fastest and
+//! x slowest: index = ((ix*NzS + iS)*NzQ + iQ)*NzB + iB.
+const float kHRG4DVersion = 3.f;
+const int kHRG4DHeaderSize = 16;
+const double kNucleonMass = 0.938;   // GeV, the m_N of y
+
+bool invert3x3(const double m[3][3], double inv[3][3]) {
+    const double det =
+        m[0][0]*(m[1][1]*m[2][2] - m[1][2]*m[2][1])
+        - m[0][1]*(m[1][0]*m[2][2] - m[1][2]*m[2][0])
+        + m[0][2]*(m[1][0]*m[2][1] - m[1][1]*m[2][0]);
+    if (!(std::abs(det) > 0.)) return(false);
+    for (int i = 0; i < 3; i++) {
+        for (int j = 0; j < 3; j++) {
+            const int i1 = (j + 1)%3, i2 = (j + 2)%3;
+            const int j1 = (i + 1)%3, j2 = (i + 2)%3;
+            inv[i][j] = (m[i1][j1]*m[i2][j2] - m[i1][j2]*m[i2][j1])/det;
         }
     }
-    if (T_tilde.min <= 0.) {
-        cout << "Error: invertSystemEOS4D: T_tilde must be positive." << endl;
-        exit(1);
-    }
-
-    const int NT = T_tilde.n, NB = muB_tilde.n, NQ = muQ_tilde.n;
-    const int NS = muS_tilde.n;
-    const long nMu = static_cast<long>(NB)*NQ*NS;
-    const long nNodes = nMu*NT;
-    cout << "invert the 4D EOS on " << NT << " x " << NB << " x " << NQ
-         << " x " << NS << " = " << nNodes << " nodes (T~, muB~, muQ~, muS~)"
-         << " ..." << endl;
-
-    const double HBARC = 0.19733;
-    const double hbarc3 = HBARC*HBARC*HBARC;
-    // inverse of M: (nB, nQ, nS) = T~^2 Minv (muB~, muQ~, muS~)
-    const double Minv[3][3] = {{1./3., 0., -1./3.},
-                               {0., 2./3., 1./3.},
-                               {-1./3., 1./3., 1.}};
-
-    std::vector<float> T_out(nNodes), P_out(nNodes), muB_out(nNodes);
-    std::vector<float> muQ_out(nNodes), muS_out(nNodes);
-    const std::vector<HadronSpecies> species = getHadronSpecies();
-    long nUnreached = 0;
-
-    for (int iT = 0; iT < NT; iT++) {
-        const double Tt = T_tilde.value(iT);
-        const double e = 19.*M_PI*M_PI/12.*Tt*Tt*Tt*Tt;   // GeV^4
-        long nUnreachedT = 0;
-        #pragma omp parallel reduction(+:nUnreachedT)
-        {
-            HRGInverter inverter(species, muMargin);
-            double mu_guess[3] = {0., 0., 0.};
-            #pragma omp for schedule(dynamic, 16)
-            for (long iMu = 0; iMu < nMu; iMu++) {
-                // iMu = (iS*NQ + iQ)*NB + iB, as in iSS
-                const int iB = iMu % NB;
-                const int iQ = (iMu/NB) % NQ;
-                const int iS = iMu/(static_cast<long>(NB)*NQ);
-                const double mut[3] = {muB_tilde.value(iB),
-                                       muQ_tilde.value(iQ),
-                                       muS_tilde.value(iS)};
-                double n[3];
-                for (int a = 0; a < 3; a++) {
-                    n[a] = Tt*Tt*(Minv[a][0]*mut[0] + Minv[a][1]*mut[1]
-                                  + Minv[a][2]*mut[2]);
-                }
-                HRGInversionResult res = inverter.solve(e, n, mu_guess);
-                if (!res.converged) nUnreachedT++;
-                for (int a = 0; a < 3; a++) mu_guess[a] = res.mu[a];
-                const long idx = iT*nMu + iMu;
-                T_out[idx] = static_cast<float>(res.T);
-                P_out[idx] = static_cast<float>(res.P/hbarc3);   // GeV/fm^3
-                muB_out[idx] = static_cast<float>(res.mu[0]);
-                muQ_out[idx] = static_cast<float>(res.mu[1]);
-                muS_out[idx] = static_cast<float>(res.mu[2]);
-            }
-        }
-        nUnreached += nUnreachedT;
-        cout << "  T~ = " << Tt << " GeV (e = " << e/hbarc3
-             << " GeV/fm^3): " << nUnreachedT << " of " << nMu
-             << " nodes not reachable" << endl;
-    }
-
-    // write the tables
-    mkdir(outputDir.c_str(), 0755);
-    const float header[12] = {
-        static_cast<float>(muB_tilde.min), static_cast<float>(muQ_tilde.min),
-        static_cast<float>(muS_tilde.min), static_cast<float>(T_tilde.min),
-        static_cast<float>(muB_tilde.value(1) - muB_tilde.min),
-        static_cast<float>(muQ_tilde.value(1) - muQ_tilde.min),
-        static_cast<float>(muS_tilde.value(1) - muS_tilde.min),
-        static_cast<float>(T_tilde.value(1) - T_tilde.min),
-        static_cast<float>(NB), static_cast<float>(NQ),
-        static_cast<float>(NS), static_cast<float>(NT)};
-    const std::pair<const char*, const std::vector<float>*> tables[5] = {
-        {"t", &T_out}, {"p", &P_out}, {"mub", &muB_out}, {"muq", &muQ_out},
-        {"mus", &muS_out}};
-    for (const auto &table : tables) {
-        string filename = outputDir + "/HRG_" + table.first + "_b.dat";
-        ofstream out(filename.c_str(), ios::binary);
-        if (!out.is_open()) {
-            cout << "Error: can not open the output file: " << filename
-                 << endl;
-            exit(1);
-        }
-        out.write(reinterpret_cast<const char*>(header), sizeof(header));
-        out.write(reinterpret_cast<const char*>(table.second->data()),
-                  table.second->size()*sizeof(float));
-        out.close();
-    }
-    cout << "Wrote " << outputDir << "/HRG_{t,p,mub,muq,mus}_b.dat. "
-         << nUnreached << " of " << nNodes << " nodes ("
-         << 100.*nUnreached/nNodes << "%) lie outside the reachable region "
-         << "and use the closest allowed solution." << endl;
+    return(true);
 }
 
+struct HRG4DGrid {
+    float header[kHRG4DHeaderSize];
+    std::vector<float> G;   // Nx*9
+
+    int count(int axis) const {return(static_cast<int>(header[12 + axis]));}
+    long size() const {
+        return static_cast<long>(count(0))*count(1)*count(2)*count(3);
+    }
+    //! (e [GeV/fm^3], nB, nQ, nS [1/fm^3]) at a node
+    void node(long idx, double &e, double n[3]) const {
+        int i[4];
+        i[1] = idx % count(1);  idx /= count(1);
+        i[2] = idx % count(2);  idx /= count(2);
+        i[3] = idx % count(3);
+        i[0] = static_cast<int>(idx / count(3));
+        double u[4];
+        for (int a = 0; a < 4; a++) u[a] = header[4 + a] + i[a]*header[8 + a];
+        e = std::exp(u[0]);
+        double g[3][3], ginv[3][3];
+        for (int a = 0; a < 3; a++)
+            for (int b = 0; b < 3; b++) g[a][b] = G[9*i[0] + 3*a + b];
+        invert3x3(g, ginv);
+        // y_a = sum_b z_b Ginv_ba
+        for (int a = 0; a < 3; a++) {
+            const double y = u[1]*ginv[0][a] + u[2]*ginv[1][a]
+                             + u[3]*ginv[2][a];
+            n[a] = y*e/header[1];
+        }
+    }
+};
+
+void writeHRG4DFile(const string &filename, const HRG4DGrid &grid,
+                    const std::vector<const std::vector<float>*> &blocks) {
+    float header[kHRG4DHeaderSize];
+    std::copy(grid.header, grid.header + kHRG4DHeaderSize, header);
+    header[3] = static_cast<float>(blocks.size());
+    ofstream out(filename.c_str(), ios::binary);
+    if (!out.is_open()) {
+        cout << "Error: can not open the output file: " << filename << endl;
+        exit(1);
+    }
+    out.write(reinterpret_cast<const char*>(header), sizeof(header));
+    out.write(reinterpret_cast<const char*>(grid.G.data()),
+              grid.G.size()*sizeof(float));
+    for (const auto block : blocks) {
+        out.write(reinterpret_cast<const char*>(block->data()),
+                  block->size()*sizeof(float));
+    }
+    if (!out.good()) {
+        cout << "Error: can not write " << filename << endl;
+        exit(1);
+    }
+}
+
+//! G at energy density eNode [GeV^4]: a least-squares linear map from mu
+//! to y over a regular sample of the box |mu_a| <= muMax_a (each point at
+//! the T with e(T, mu) = eNode), inverted and scaled so that the sample
+//! spans [-1/pad, 1/pad] on each axis
+void fitChargeMap(const std::vector<HadronSpecies> &species, double eNode,
+                  const double muMax[3], double muMargin, double pad,
+                  float G[9]) {
+    const int nSample[3] = {9, 7, 9};
+    std::vector<std::array<double, 6>> samples;   // mu, y
+    HRGThermo thermo(species);
+    for (int iB = 0; iB < nSample[0]; iB++)
+    for (int iQ = 0; iQ < nSample[1]; iQ++)
+    for (int iS = 0; iS < nSample[2]; iS++) {
+        const double mu[3] = {
+            muMax[0]*(2.*iB/(nSample[0] - 1) - 1.),
+            muMax[1]*(2.*iQ/(nSample[1] - 1) - 1.),
+            muMax[2]*(2.*iS/(nSample[2] - 1) - 1.)};
+        if (!thermo.isValid(mu, muMargin)) continue;
+        // e(T) at fixed mu increases with T: bisect in ln T
+        double lnLo = std::log(0.005), lnHi = std::log(0.6);
+        HRGThermo::State st;
+        thermo.setTemperature(std::exp(lnHi));
+        thermo.evaluate(mu, st);
+        if (st.e < eNode) continue;
+        for (int it = 0; it < 45; it++) {
+            const double mid = 0.5*(lnLo + lnHi);
+            thermo.setTemperature(std::exp(mid));
+            thermo.evaluate(mu, st);
+            if (st.e > eNode) lnHi = mid; else lnLo = mid;
+        }
+        thermo.setTemperature(std::exp(0.5*(lnLo + lnHi)));
+        thermo.evaluate(mu, st);
+        std::array<double, 6> s;
+        for (int a = 0; a < 3; a++) {
+            s[a] = mu[a];
+            s[3 + a] = kNucleonMass*st.n[a]/st.e;
+        }
+        samples.push_back(s);
+    }
+    // y = mu A: A = (mu^T mu)^-1 mu^T y
+    double mm[3][3] = {}, my[3][3] = {}, mmInv[3][3], A[3][3], Ainv[3][3];
+    for (const auto &s : samples) {
+        for (int a = 0; a < 3; a++) {
+            for (int b = 0; b < 3; b++) {
+                mm[a][b] += s[a]*s[b];
+                my[a][b] += s[a]*s[3 + b];
+            }
+        }
+    }
+    if (samples.size() < 10 || !invert3x3(mm, mmInv)) {
+        cout << "Error: invertSystemEOS4D: can not fit the charge map at e = "
+             << eNode << " GeV^4." << endl;
+        exit(1);
+    }
+    for (int a = 0; a < 3; a++)
+        for (int b = 0; b < 3; b++)
+            A[a][b] = mmInv[a][0]*my[0][b] + mmInv[a][1]*my[1][b]
+                      + mmInv[a][2]*my[2][b];
+    invert3x3(A, Ainv);
+    double range[3] = {0., 0., 0.};
+    for (const auto &s : samples) {
+        for (int b = 0; b < 3; b++) {
+            const double w = s[3]*Ainv[0][b] + s[4]*Ainv[1][b]
+                             + s[5]*Ainv[2][b];
+            range[b] = std::max(range[b], std::abs(w));
+        }
+    }
+    for (int a = 0; a < 3; a++)
+        for (int b = 0; b < 3; b++)
+            G[3*a + b] = static_cast<float>(Ainv[a][b]/(pad*range[b]));
+}
+
+}  // namespace
+
+
+//! Invert the EoS on the grid of iSS's 4D table (EOS_to_use = 20) and
+//! write it in the HRG4D format above, with the blocks
+//! {T [GeV], P/e, muB, muQ, muS [GeV]}.
+//!
+//! e = {min, max, n} in GeV/fm^3 is spaced logarithmically. At each e the
+//! charge axes cover the chemical-potential box |muB| <= muMax[0],
+//! |muQ| <= muMax[1], |muS| <= muMax[2] (GeV) with nB, nQ, nS points in
+//! z in [-1, 1]; pad > 1 leaves a margin around the box.
+//!
+//! Nodes whose densities no hadron gas reaches with every |mu_i| <=
+//! m_i - muMargin get the closest allowed solution; their number is
+//! reported. See doc/2026-12-04-hrg4d-grid-scheme.md.
+void particleList::invertSystemEOS4D(const GridAxis &e, int nB, int nQ,
+                                     int nS, const double muMax[3],
+                                     string outputFile, double muMargin,
+                                     double pad) {
+    if (e.n < 2 || !(e.max > e.min) || e.min <= 0. || nB < 2 || nQ < 2
+        || nS < 2 || !(muMax[0] > 0.) || !(muMax[1] > 0.)
+        || !(muMax[2] > 0.) || !(pad >= 1.)) {
+        cout << "Error: invertSystemEOS4D: needs 0 < e.min < e.max, at "
+             << "least two points per axis, positive muMax and pad >= 1."
+             << endl;
+        exit(1);
+    }
+    const std::vector<HadronSpecies> species = getHadronSpecies();
+    const double HBARC3 = 0.19733*0.19733*0.19733;
+
+    // the nodes are computed from the float header and G, as iSS reads them
+    HRG4DGrid grid;
+    const int N[4] = {e.n, nB, nQ, nS};
+    const double lo[4] = {std::log(e.min), -1., -1., -1.};
+    const double hi[4] = {std::log(e.max), 1., 1., 1.};
+    grid.header[0] = kHRG4DVersion;
+    grid.header[1] = static_cast<float>(kNucleonMass);
+    grid.header[2] = static_cast<float>(e.n);
+    grid.header[3] = 5.f;
+    for (int a = 0; a < 4; a++) {
+        grid.header[4 + a] = static_cast<float>(lo[a]);
+        grid.header[8 + a] = static_cast<float>((hi[a] - lo[a])/(N[a] - 1));
+        grid.header[12 + a] = static_cast<float>(N[a]);
+    }
+    grid.G.resize(9*e.n);
+    #pragma omp parallel for schedule(dynamic, 1)
+    for (int ix = 0; ix < e.n; ix++) {
+        const double eNode = std::exp(grid.header[4] + ix*grid.header[8]);
+        fitChargeMap(species, eNode*HBARC3, muMax, muMargin, pad,
+                     &grid.G[9*ix]);
+    }
+
+    const long nNodes = grid.size();
+    cout << "invert the 4D EOS on " << e.n << " x " << nB << " x " << nQ
+         << " x " << nS << " = " << nNodes << " nodes (ln e, zB, zQ, zS)"
+         << " ..." << endl;
+    std::vector<float> T_out(nNodes), Poe_out(nNodes), muB_out(nNodes);
+    std::vector<float> muQ_out(nNodes), muS_out(nNodes);
+    long nUnreached = 0;
+    #pragma omp parallel reduction(+:nUnreached)
+    {
+        HRGInverter inverter(species, muMargin);
+        double mu_guess[3] = {0., 0., 0.};
+        #pragma omp for schedule(dynamic, 16)
+        for (long idx = 0; idx < nNodes; idx++) {
+            double eNode, n[3];
+            grid.node(idx, eNode, n);
+            const double nNat[3] = {n[0]*HBARC3, n[1]*HBARC3, n[2]*HBARC3};
+            HRGInversionResult res = inverter.solve(eNode*HBARC3, nNat,
+                                                    mu_guess);
+            if (!res.converged) {
+                // a warm start from a distant node can fail; retry from 0
+                const double zero[3] = {0., 0., 0.};
+                HRGInversionResult res0 = inverter.solve(eNode*HBARC3, nNat,
+                                                         zero);
+                if (res0.converged) res = res0;
+            }
+            if (!res.converged) nUnreached++;
+            for (int a = 0; a < 3; a++) {
+                mu_guess[a] = res.converged ? res.mu[a] : 0.;
+            }
+            T_out[idx] = static_cast<float>(res.T);
+            Poe_out[idx] = static_cast<float>(res.P/(eNode*HBARC3));
+            muB_out[idx] = static_cast<float>(res.mu[0]);
+            muQ_out[idx] = static_cast<float>(res.mu[1]);
+            muS_out[idx] = static_cast<float>(res.mu[2]);
+        }
+    }
+    writeHRG4DFile(outputFile, grid,
+                   {&T_out, &Poe_out, &muB_out, &muQ_out, &muS_out});
+    cout << "Wrote " << outputFile << ". " << nUnreached << " of " << nNodes
+         << " nodes (" << 100.*nUnreached/nNodes << "%) lie outside the "
+         << "reachable region and use the closest allowed solution." << endl;
+}
 
 namespace {
 
@@ -1565,65 +1692,63 @@ void particleList::writeDeltafCoefficients2D(string eosTable, string ceFile,
 }
 
 
-//! The delta f coefficients at each node of a 4D table
-//! (invertSystemEOS4D), for iSS's EOS_4D::read_dfCoeffs_binary: no
-//! header, then one float32 record per node, in the node order of
-//! HRG_t_b.dat: {c2_hat, zeta_hat, eta_hat} in ceFile and {eps_shear,
-//! eps_Pi_uu, eps_Pi_tr, eps_Pi_Bu, eps_Pi_Su, eps_Pi_Qu} in mom22File.
-void particleList::writeDeltafCoefficients4D(string eosDir, string ceFile,
+//! The delta f coefficients at each node of a 4D table written by
+//! invertSystemEOS4D, for iSS's EOS_4D class: HRG4D files with the
+//! table's header and G, and the blocks {c2_hat, zeta_hat, eta_hat}
+//! (ceFile) and {eps_shear, eps_Pi_uu, eps_Pi_tr, eps_Pi_Bu, eps_Pi_Su,
+//! eps_Pi_Qu} (mom22File).
+void particleList::writeDeltafCoefficients4D(string eosFile, string ceFile,
                                              string mom22File) {
-    const char* names[5] = {"t", "mub", "muq", "mus", "p"};
-    std::vector<float> table[5];
-    std::vector<float> header0;
-    for (int k = 0; k < 5; k++) {
-        string filename = eosDir + "/HRG_" + names[k] + "_b.dat";
-        ifstream in(filename.c_str(), ios::binary);
-        if (!in.is_open()) {
-            cout << "Error: writeDeltafCoefficients4D: can not open "
-                 << filename << endl;
-            exit(1);
-        }
-        std::vector<float> header(12);
-        in.read(reinterpret_cast<char*>(header.data()), 12*sizeof(float));
-        float x;
-        while (in.read(reinterpret_cast<char*>(&x), sizeof(float)))
-            table[k].push_back(x);
-        const double nNodes = static_cast<double>(header[8])*header[9]
-                              *header[10]*header[11];
-        if (k == 0) header0 = header;
-        if (header != header0 || table[k].size() != nNodes) {
-            cout << "Error: writeDeltafCoefficients4D: " << filename
-                 << " does not match the grid of HRG_t_b.dat" << endl;
-            exit(1);
-        }
+    ifstream in(eosFile.c_str(), ios::binary);
+    if (!in.is_open()) {
+        cout << "Error: writeDeltafCoefficients4D: can not open " << eosFile
+             << endl;
+        exit(1);
     }
-    const long n = table[0].size();
+    HRG4DGrid grid;
+    in.read(reinterpret_cast<char*>(grid.header), sizeof(grid.header));
+    if (!in || grid.header[0] != kHRG4DVersion || grid.header[3] != 5.f
+        || grid.header[2] != grid.header[12] || grid.header[12] < 2.f) {
+        cout << "Error: writeDeltafCoefficients4D: " << eosFile
+             << " is not an HRG4D EoS table (version 3, 5 blocks)." << endl;
+        exit(1);
+    }
+    grid.G.resize(9*grid.count(0));
+    in.read(reinterpret_cast<char*>(grid.G.data()),
+            grid.G.size()*sizeof(float));
+    const long n = grid.size();
+    std::vector<float> table[5];   // T, P/e, muB, muQ, muS
+    for (auto &block : table) {
+        block.resize(n);
+        in.read(reinterpret_cast<char*>(block.data()), n*sizeof(float));
+    }
+    if (!in || in.peek() != EOF) {
+        cout << "Error: writeDeltafCoefficients4D: " << eosFile
+             << " does not hold 5 x " << n << " values." << endl;
+        exit(1);
+    }
+
     DeltafCoefficientCalculator calc(getHadronSpecies());
-    std::vector<float> ce(3*n), mom22(6*n);
+    std::vector<std::vector<float>> ce(3, std::vector<float>(n));
+    std::vector<std::vector<float>> mom22(6, std::vector<float>(n));
     double maxRelDP = 0.;
     #pragma omp parallel for schedule(dynamic, 256) reduction(max:maxRelDP)
     for (long i = 0; i < n; i++) {
-        const double mu[3] = {table[1][i], table[2][i], table[3][i]};
+        const double mu[3] = {table[2][i], table[3][i], table[4][i]};
         const DeltafCoefficients c = calc.compute(table[0][i], mu);
         const double cev[3] = {c.c2_hat, c.zeta_hat, c.eta_hat};
         const double mv[6] = {c.eps_shear, c.eps_Pi_uu, c.eps_Pi_tr,
                               c.eps_Pi_B, c.eps_Pi_S, c.eps_Pi_Q};
-        for (int k = 0; k < 3; k++) ce[3*i + k] = static_cast<float>(cev[k]);
-        for (int k = 0; k < 6; k++) mom22[6*i + k] = static_cast<float>(mv[k]);
-        maxRelDP = std::max(maxRelDP, std::abs(c.P/table[4][i] - 1.));
+        for (int k = 0; k < 3; k++) ce[k][i] = static_cast<float>(cev[k]);
+        for (int k = 0; k < 6; k++) mom22[k][i] = static_cast<float>(mv[k]);
+        double eNode, nNode[3];
+        grid.node(i, eNode, nNode);
+        maxRelDP = std::max(maxRelDP,
+                            std::abs(c.P/(table[1][i]*eNode) - 1.));
     }
-    const std::pair<const string*, const std::vector<float>*> files[2] = {
-        {&ceFile, &ce}, {&mom22File, &mom22}};
-    for (const auto &f : files) {
-        ofstream out(f.first->c_str(), ios::binary);
-        if (!out.is_open()) {
-            cout << "Error: can not open the output file: " << *f.first
-                 << endl;
-            exit(1);
-        }
-        out.write(reinterpret_cast<const char*>(f.second->data()),
-                  f.second->size()*sizeof(float));
-    }
+    writeHRG4DFile(ceFile, grid, {&ce[0], &ce[1], &ce[2]});
+    writeHRG4DFile(mom22File, grid, {&mom22[0], &mom22[1], &mom22[2],
+                                     &mom22[3], &mom22[4], &mom22[5]});
     cout << "Wrote " << ceFile << " and " << mom22File << " (" << n
          << " nodes). P from the converged series differs from the "
          << "table's P by at most " << 100.*maxRelDP << "%." << endl;
