@@ -35,6 +35,11 @@ int main() {
     // 4D grid in (T, muB, muQ, muS), each axis {min, max, n} in GeV
     //hadronList.calculateSystemEOS4D({0.01, 0.19, 19}, {-0.8, 0.8, 33},
     //                                {-0.1, 0.1, 11}, {-0.2, 0.2, 11});
+    // 4D inversion to (e, nB, nQ, nS): tables for iSS (EOS_to_use = 20),
+    // grid in iSS's tilde variables (T~, muB~, muQ~, muS~), each {min, max, n}
+    // (1.6M nodes, ~8 min on 10 cores; see doc/2026-12-03-eos4d-inversion.md)
+    //hadronList.invertSystemEOS4D({0.06, 0.16, 41}, {-0.6, 0.6, 61},
+    //                             {-0.1, 0.1, 21}, {-0.3, 0.3, 31}, "HRG4D");
 
     // read in external tables
     string filename = "Latin_HPC_points4D.txt";
