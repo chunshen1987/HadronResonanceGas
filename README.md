@@ -38,6 +38,12 @@ There is no command-line interface. You choose what to compute by editing
    | 1 (UrQMD) | `EOS/pdg-urqmd_v3.3+.dat` | `urqmd_v3.3+` |
    | 2 (SMASH) | `EOS/pdg-SMASH.dat` | `SMASH` |
    | 0 (PDG decays) | `EOS/pdg-s95pv1.dat` | `s95pv1` |
+   | 3 (JAM) | `EOS/pdg-JAM.dat` | `JAM` |
+
+   `EOS/pdg-SMASH.dat` and `EOS/pdg-JAM.dat` are filtered from iSS's full
+   tables with `utilities/filter_pdg.py`, which drops leptons, heavy flavour
+   and K_L/K_S (see the script header). Current iSS does not yet read JAM
+   HRG tables: with `afterburner_type = 3` it sets `regulateEOS = 0`.
 
 2. **Replace the body of `main()`** with the calls for the tables you want.
    The current `main()` also reads `Latin_HPC_points4D.txt` and exits if that

@@ -20,7 +20,7 @@ The makefile does not track header dependencies. After changing a `.h` file, run
 
 **Run from the repo root.** Input paths are relative (`EOS/pdg-*.dat`), and output files (`EOS_*.dat`, `EOS_table.dat`, …) are written to the current directory. `*.dat` and `*.e` are git-ignored, except for the tracked `EOS/pdg-*.dat` tables.
 
-There is no CLI or config file. You choose what to compute by editing `src/main.cpp`: the particle table (`pdg-urqmd_v3.3+.dat`, `pdg-s95pv1.dat`, `pdg-SMASH.dat`) and which `particleList::calculateSystemEOS*` driver to call. Several drivers are left commented out there. The current `main` reads `Latin_HPC_points4D.txt` (columns `T muB muQ muS`, in GeV; the file is not in the repo) and calls `calculateSystemEOSfromTable`.
+There is no CLI or config file. You choose what to compute by editing `src/main.cpp`: the particle table (`pdg-urqmd_v3.3+.dat`, `pdg-s95pv1.dat`, `pdg-SMASH.dat`, `pdg-JAM.dat`) and which `particleList::calculateSystemEOS*` driver to call. Several drivers are left commented out there. The current `main` reads `Latin_HPC_points4D.txt` (columns `T muB muQ muS`, in GeV; the file is not in the repo) and calls `calculateSystemEOSfromTable`.
 
 There are no tests or linters.
 
@@ -46,7 +46,11 @@ There are no tests or linters.
 - **`utilities/*.py`** (numpy/scipy, plus joblib for the 3D one) post-process the C++ output tables:
   - `mapEOS_T_to_e.py` maps a 1D T-table to an e-table.
   - `mapEOS_TmuB_to_enB.py <file> <mode>` handles the 2D case, with mode 0/1/2 = NEoS-B/BS/BQS.
-  - `filter_SMASH_pdg.py <in> <out> [chosen_particles]` rebuilds `EOS/pdg-SMASH.dat` from a full SMASH table, such as iSS's `iSS_tables/pdg-SMASH.dat`. It keeps the photon and light-flavor hadrons and drops leptons and charm and bottom states. Using a full table directly is wrong, because the loader includes every entry and treats all non-baryons as bosons.
+  - `filter_pdg.py <in> <out> [chosen_particles]` rebuilds `EOS/pdg-SMASH.dat` and `EOS/pdg-JAM.dat` from iSS's full tables (`iSS_tables/pdg-{SMASH,JAM}.dat`).
+    - It keeps the photon and the light-flavor hadrons, and drops leptons, charm and bottom states, and K_L/K_S. JAM lists K_L and K_S next to K⁰ and K̄⁰, so keeping them would count the neutral kaons twice.
+    - In the decays it keeps, it rewrites each K_L/K_S pair as K⁰ K̄⁰. It drops dilepton channels and rescales the other branching ratios to keep their total.
+    - Pass iSS's `chosen_particles_*.dat` as the third argument to check that the species match.
+    - Using a full table directly is wrong, because the loader includes every entry and treats all non-baryons as bosons.
   - `mapEOS_TmuBmuQ_to_enBnQ.py` does the 3D inversion with Newton's method, falling back to binary search. It writes `NEOS3D.bin` as float32 records.
 
   These scripts read the grid dimensions and ranges from the table, but they **hard-code the column order** of the C++ output, so update the matching script if you change a driver's output columns. Each e-grid is capped at the largest e the table covers, and every script prints a warning with the number of points that fell outside the table and were set to its boundary.
