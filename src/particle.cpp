@@ -17,6 +17,7 @@ particle::particle(int monval_in, string name_in, double mass_in,
                    int gisospin_in, int charge_in, int NdecayChannel_in) {
     hbarC = 0.19733;
     trunOrder_ = 5;
+    nTerms_ = trunOrder_;
     monval = monval_in;
     name = name_in;
     mass = mass_in;
@@ -85,13 +86,21 @@ int particle::getAntiparticleMonval() {
 void particle::calculateChemicalpotential(double mu_B, double mu_S,
                                           double mu_Q) {
     mu_ = mu_B*baryon + mu_S*strange + mu_Q*charge;
+    // The quantum-statistics series sum_n lambda^n K_2(n m/T) converges only
+    // for |mu| < m. Re-evaluate the number of terms on every call so that a
+    // single large-mu point does not affect later points.
+    nTerms_ = trunOrder_;
     if (std::abs(mu_) > mass) {
-        cout << "mu = " << mu_ << " GeV, mass = " << mass << " GeV, muB ="
-             << mu_B << " GeV, muS = " << mu_S << " GeV, muQ = " << mu_Q
-             << " GeV. B = " << baryon << ", S = " << strange << ", Q = "
-             << charge << endl;
+        cout << "Warning: |mu| > mass for " << name << ": mu = " << mu_
+             << " GeV, mass = " << mass << " GeV (muB = " << mu_B
+             << " GeV, muS = " << mu_S << " GeV, muQ = " << mu_Q
+             << " GeV). ";
         if (sign == 1) {
-            trunOrder_ = 1;
+            // fermion: fall back to the Boltzmann (first-order) term
+            nTerms_ = 1;
+            cout << "Using the Boltzmann approximation." << endl;
+        } else {
+            cout << "Bose series diverges; results are unphysical." << endl;
         }
     }
 }
@@ -100,36 +109,35 @@ void particle::calculateChemicalpotential(double mu_B, double mu_S,
 //! this function compute particle thermal yield at given T, mu
 void particle::calculateParticleYield(double Temperature, double mu_B,
                                       double mu_S, double mu_Q) {
-    double N_eq = 0.0;                  // equilibrium contribution
-
     double beta = 1./Temperature;
-    calculateChemicalpotential(mu_B, mu_S, mu_Q);
-    double lambda = exp(beta*mu_);  // fugacity factor
-
     double prefactor = gspin/(2*M_PI*M_PI)/hbarC/hbarC/hbarC;
     double mbeta = mass*beta;
     double prefactor_Neq = mass*mass*Temperature;
 
-    for (int n = 1; n < trunOrder_; n++) {
+    // cache all mu-independent terms, so that
+    // calculateParticleYieldFugacity works for any mu at this temperature.
+    // The scaled Bessel functions exp(x) K_n(x) are combined with
+    // exp(n (mu - m)/T) instead of computing lambda^n and K_n(n m/T)
+    // separately, which overflows/underflows to inf*0 = NaN at low T.
+    for (int n = 1; n <= trunOrder_; n++) {
         double arg = n*mbeta;  // argument inside bessel functions
         double theta = pow(-sign, n-1);
-        double fugacity = pow(lambda, n);
-        double K_2 = gsl_sf_bessel_Kn(2, arg);
+        double K_2 = gsl_sf_bessel_Kn_scaled(2, arg);
         yieldCached[n-1] = prefactor*prefactor_Neq*theta/n*K_2;
-        //N_eq += theta/n*fugacity*K_2;
-        N_eq += fugacity*yieldCached[n-1];
     }
-    yield = N_eq;
+    calculateParticleYieldFugacity(Temperature, mu_B, mu_S, mu_Q);
 }
 
 
+//! compute the particle yield using the cached terms from the last call
+//! to calculateParticleYield (must be at the same temperature)
 void particle::calculateParticleYieldFugacity(double T, double muB, double muS,
                                               double muQ) {
     double N_eq = 0.0;                  // equilibrium contribution
     calculateChemicalpotential(muB, muS, muQ);
-    double lambda = exp(mu_/T);          // fugacity factor
+    double lambda = exp((mu_ - mass)/T);  // fugacity times exp(-m/T)
     double fugacity = 1;
-    for (int n = 1; n < trunOrder_; n++) {
+    for (int n = 1; n <= nTerms_; n++) {
         fugacity *= lambda;
         N_eq += fugacity*yieldCached[n-1];
     }
@@ -141,12 +149,12 @@ double particle::calculateEnergydensity(double Temperature) {
     double results;
     results = 0.0;
     double prefactor = gspin/(2*M_PI*M_PI)*pow(mass, 4);
-    for (int j = 0; j <trunOrder_; j++) {
+    for (int j = 0; j < nTerms_; j++) {
         double arg = (j+1)*mass/Temperature;
-        double lambda = exp(mu_/Temperature);
-        results += (pow((-1.0)*sign, j)*pow(lambda, j+1)
-                    *(3.*gsl_sf_bessel_Kn(2, arg)/(arg*arg)
-                      + gsl_sf_bessel_Kn(1, arg)/arg));
+        double boltz = exp((j+1)*(mu_ - mass)/Temperature);
+        results += (pow((-1.0)*sign, j)*boltz
+                    *(3.*gsl_sf_bessel_Kn_scaled(2, arg)/(arg*arg)
+                      + gsl_sf_bessel_Kn_scaled(1, arg)/arg));
     }
     results = results*prefactor;
     ed = results/pow(hbarC, 3);    // unit: GeV/fm^3
@@ -158,11 +166,11 @@ double particle::calculatePressure(double Temperature) {
     double results;
     results = 0.0;
     double prefactor = gspin/(2*M_PI*M_PI)*pow(mass, 2)*pow(Temperature, 2);
-    for (int j = 0; j < trunOrder_; j++) {
+    for (int j = 0; j < nTerms_; j++) {
         double arg = (j+1)*mass/Temperature;
-        double lambda = exp(mu_/Temperature);
+        double boltz = exp((j+1)*(mu_ - mass)/Temperature);
         results += (pow((-1.0)*sign, j)/pow(j+1., 2)
-                    *pow(lambda, j+1)*gsl_sf_bessel_Kn(2, arg));
+                    *boltz*gsl_sf_bessel_Kn_scaled(2, arg));
     }
     results = results*prefactor;
     pressure = results/pow(hbarC, 3);    // unit : GeV/fm^3
@@ -178,32 +186,36 @@ double particle::calculateEntropydensity(double Temperature) {
 }
 
 
-//! calculate the first order derivative dn/dmu [1/GeV]
+// The mu-derivatives below are taken at fixed T and use the chemical
+// potential mu_ and the number of terms nTerms_ from the last call to
+// calculateChemicalpotential (e.g. via calculateParticleYield).
+
+//! calculate the first order derivative dn/dmu [1/(GeV fm^3)]
 double particle::calculate_dndmu(double Temperature) {
     double results;
     results = 0.0;
-    double prefactor = gspin/(2*M_PI*M_PI)*mass;
-    for (int j = 0; j < trunOrder_; j++) {
+    double prefactor = gspin/(2*M_PI*M_PI)*mass*mass;
+    for (int j = 0; j < nTerms_; j++) {
         double arg = (j+1)*mass/Temperature;
-        double lambda = exp(mu_/Temperature);
+        double boltz = exp((j+1)*(mu_ - mass)/Temperature);
         results +=
-            pow((-1.0)*sign, j)*pow(lambda, j+1)*gsl_sf_bessel_Kn(2, arg);
+            pow((-1.0)*sign, j)*boltz*gsl_sf_bessel_Kn_scaled(2, arg);
     }
-    results = results*prefactor;
+    results = results*prefactor/pow(hbarC, 3);
     return(results);
 }
 
 
-//! calculate the first order derivative d(P/T)/dmu [1/(GeV fm^3)]
+//! calculate the first order derivative d(P/T)/dmu = n/T [1/(GeV fm^3)]
 double particle::calculate_dPoverTdmu(double Temperature) {
     double results;
     results = 0.0;
     double prefactor = gspin/(2*M_PI*M_PI)*mass*mass;
-    for (int j = 0; j < trunOrder_; j++) {
+    for (int j = 0; j < nTerms_; j++) {
         double arg = (j+1)*mass/Temperature;
-        double lambda = exp(mu_/Temperature);
-       results += (pow((-1.0)*sign, j)*pow(lambda, j+1)/(j+1)
-                   *gsl_sf_bessel_Kn(2, arg));
+        double boltz = exp((j+1)*(mu_ - mass)/Temperature);
+        results += (pow((-1.0)*sign, j)*boltz/(j+1)
+                    *gsl_sf_bessel_Kn_scaled(2, arg));
     }
     results = results*prefactor/pow(hbarC, 3);
     return(results);
@@ -214,13 +226,14 @@ double particle::calculate_dPoverTdmu(double Temperature) {
 double particle::calculate_deoverTdmu(double Temperature) {
     double results;
     results = 0.0;
-    double prefactor = gspin/(2*M_PI*M_PI)*pow(mass, 4);
-    for (int j = 0; j < trunOrder_; j++) {
+    double prefactor = (gspin/(2*M_PI*M_PI)*pow(mass, 4)
+                        /(Temperature*Temperature));
+    for (int j = 0; j < nTerms_; j++) {
         double arg = (j+1)*mass/Temperature;
-        double lambda = exp(mu_/Temperature);
-        results += (pow((-1.0)*sign, j)*pow(lambda, j+1)*(j+1)
-                    *(3*gsl_sf_bessel_Kn(2, arg)/(arg*arg)
-                      + gsl_sf_bessel_Kn(1, arg)/arg));
+        double boltz = exp((j+1)*(mu_ - mass)/Temperature);
+        results += (pow((-1.0)*sign, j)*boltz*(j+1)
+                    *(3*gsl_sf_bessel_Kn_scaled(2, arg)/(arg*arg)
+                      + gsl_sf_bessel_Kn_scaled(1, arg)/arg));
     }
     results = results*prefactor/pow(hbarC, 3);
     return(results);
@@ -228,10 +241,11 @@ double particle::calculate_deoverTdmu(double Temperature) {
 
 
 //! calculate the first order derivative ds/dmu [1/(GeV fm^3)]
+//! s = (e + P - mu n)/T and dP/dmu = n give
+//! ds/dmu = d(e/T)/dmu - (mu/T) dn/dmu
 double particle::calculate_dsdmu(double Temperature) {
-    double dPoverTdmu = calculate_dPoverTdmu(Temperature);
     double deoverTdmu = calculate_deoverTdmu(Temperature);
     double dndmu = calculate_dndmu(Temperature);
-    double dsdmu = dPoverTdmu - yield - mu_*dndmu + deoverTdmu;
+    double dsdmu = deoverTdmu - mu_/Temperature*dndmu;
     return(dsdmu);
 }

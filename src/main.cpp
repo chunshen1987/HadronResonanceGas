@@ -32,6 +32,29 @@ int main() {
     //hadronList.calculateSystemEOS2DNS(0., 0.);
     //hadronList.calculateSystemEOS2DNSNQ(0., 0.4);
     //hadronList.calculateSystemEOS3DNS(0.);
+    // 4D grid in (T, muB, muQ, muS), each axis {min, max, n} in GeV
+    //hadronList.calculateSystemEOS4D({0.01, 0.19, 19}, {-0.8, 0.8, 33},
+    //                                {-0.1, 0.1, 11}, {-0.2, 0.2, 11});
+    // 4D inversion to (e, nB, nQ, nS): tables for iSS (EOS_to_use = 20),
+    // grid in iSS's tilde variables (T~, muB~, muQ~, muS~), each {min, max, n}
+    // (1.6M nodes, ~8 min on 10 cores; see doc/2026-12-03-eos4d-inversion.md)
+    //hadronList.invertSystemEOS4D({0.06, 0.16, 41}, {-0.6, 0.6, 61},
+    //                             {-0.1, 0.1, 21}, {-0.3, 0.3, 31}, "HRG4D");
+    // the lower-dimensional HRG tables in iSS_tables/EOS_tables/ (name
+    // them HRGEOS_PST-<list>.dat etc. for iSS); defaults match iSS's grids
+    //hadronList.invertSystemEOS_PST({1e-3, 2.0, 2000}, "HRGEOS_PST.dat");
+    //hadronList.invertSystemEOS_NEoS2D(0, {1e-2, 2.0, 200}, 200, 0.8, 0.4,
+    //                                  "HRGNEOS_B.dat");
+    //hadronList.invertSystemEOS_NEoS2D(2, {1e-2, 2.0, 200}, 200, 0.8, 0.4,
+    //                                  "HRGNEOS_BQS.dat");
+    //hadronList.invertSystemEOS3D_StrangeNeutral({1e-2, 0.6, 60}, 40, 40,
+    //                                  0.8, 0.12, "NEOS3D_StrangNeutral.bin");
+    // delta f coefficients (Chapman-Enskog and 22-moment) on the grid of
+    // an EoS table above, for iSS_tables/deltaf_tables/<afterburner>/
+    //hadronList.writeDeltafCoefficients2D("HRGNEOS_BQS.dat",
+    //    "NEoSBQS_CE_deltafCoeff.dat", "NEoSBQS_22mom_deltafCoeff.dat");
+    //hadronList.writeDeltafCoefficients4D("HRG4D",
+    //    "NEoS4D_CE_deltafCoeff.bin", "NEoS4D_22mom_deltafCoeff.bin");
 
     // read in external tables
     string filename = "Latin_HPC_points4D.txt";
@@ -42,15 +65,13 @@ int main() {
     }
     std::vector<std::vector<double>> points;
     double T, muB, muQ, muS;
-    filein >> T >> muB >> muQ >> muS;
-    while(!filein.eof()) {
-        std::vector<double> line;
-        line.push_back(T);
-        line.push_back(muB);
-        line.push_back(muQ);
-        line.push_back(muS);
-        points.push_back(line);
-        filein >> T >> muB >> muQ >> muS;
+    while (filein >> T >> muB >> muQ >> muS) {
+        points.push_back({T, muB, muQ, muS});
+    }
+    if (!filein.eof()) {
+        std::cout << "Error: malformed line in " << filename << " after "
+                  << points.size() << " points." << std::endl;
+        exit(1);
     }
     std::cout << "size = " << points.size() << std::endl;
     hadronList.calculateSystemEOSfromTable(points);

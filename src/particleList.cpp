@@ -7,7 +7,11 @@
 #include <cmath>
 #include <iomanip>
 
+#include <sys/stat.h>
+#include <algorithm>
+
 #include "particleList.h"
+#include "DeltafCoefficients.h"
 
 using namespace std;
 
@@ -19,6 +23,9 @@ particleList::particleList(string particleTableName) {
 }
 
 particleList::~particleList() {
+    // stable_particle_list only holds pointers that are also in partList
+    for (auto p : partList)
+        delete p;
     partList.clear();
     stable_particle_list.clear();
 }
@@ -27,6 +34,11 @@ void particleList::readParticlelistTable(string tableName) {
 // read in particle information from pdg data file
     cout << "Reading in particle resonance decay table...";
     ifstream resofile(tableName.c_str());
+    if (!resofile.is_open()) {
+        cout << endl << "Error: can not open the particle table file: "
+             << tableName << " (run from the repository root?)" << endl;
+        exit(1);
+    }
     int monval;
     string name;
     double mass, width;
@@ -37,21 +49,14 @@ void particleList::readParticlelistTable(string tableName) {
     int decayPart[5] = {0, 0, 0, 0, 0};
 
     int dummy_int;
-    while (1) {
-        resofile >> monval;
-        if (resofile.eof())
-            break;
-        resofile >> name;
-        resofile >> mass;
-        resofile >> width;
-        resofile >> gspin;
-        resofile >> baryon;
-        resofile >> strange;
-        resofile >> charm;
-        resofile >> bottom;
-        resofile >> gisospin;
-        resofile >> charge;
-        resofile >> decays;
+    while (resofile >> monval) {
+        resofile >> name >> mass >> width >> gspin >> baryon >> strange
+                 >> charm >> bottom >> gisospin >> charge >> decays;
+        if (!resofile) {
+            cout << endl << "Error: malformed particle entry for monval = "
+                 << monval << " in " << tableName << endl;
+            exit(1);
+        }
         partList.push_back(
             new particle(monval, name, mass, width, gspin, baryon, strange,
                          charm, bottom, gisospin, charge, decays));
@@ -72,6 +77,12 @@ void particleList::readParticlelistTable(string tableName) {
             resofile >> decayPart[2];
             resofile >> decayPart[3];
             resofile >> decayPart[4];
+            if (!resofile) {
+                cout << endl << "Error: malformed decay channel " << j
+                     << " for monval = " << monval << " in " << tableName
+                     << endl;
+                exit(1);
+            }
             decayNpart = abs(decayNpart);
 
             int* tempptr = new int[decayNpart];
@@ -95,8 +106,14 @@ void particleList::readParticlelistTable(string tableName) {
             delete [] tempptr;
         }
     }
+    if (!resofile.eof()) {
+        cout << endl << "Error: failed to read " << tableName
+             << " after monval = " << monval << endl;
+        exit(1);
+    }
     resofile.close();
-    partList.erase(partList.begin());  // delete gamma
+    delete partList.front();           // delete gamma
+    partList.erase(partList.begin());
     cout << "done! Antiparticles are added!" << endl;
     cout << "There are totally " << partList.size() << " particles." << endl;
     return;
@@ -106,7 +123,7 @@ void particleList::sort_particle_list_in_particle_mass() {
     for (int i = 1; i < partList.size(); i++) {
         int k = i;
         int j = i - 1;
-        while (partList[k]->getMass() < partList[j]->getMass() && j >= 0) {
+        while (j >= 0 && partList[k]->getMass() < partList[j]->getMass()) {
             particle* temp = partList[j];
             partList[j] = partList[k];
             partList[k] = temp;
@@ -422,22 +439,32 @@ double particleList::calculateSystementropyDensity(double Temperature) {
 }
 
 
-double particleList::findMuSFromNS(double T, double muB, double muQ,
-                                   double nS) {
+//! Find muS such that the net strangeness density equals nS at the given
+//! (T, muB, muQ). Requires calculate_particle_yield() at temperature T
+//! beforehand. Returns false (and sets muS to the closer search bound) if
+//! there is no solution inside the search window.
+bool particleList::findMuSFromNS(double T, double muB, double muQ,
+                                 double nS, double &muS) {
     // the limit was set by Lambda mass = 1.116 GeV
     // muS + muB < m_Lambda and muB_max = 0.8 GeV
-    double muS_min = -0.15;
-    double muS_max = 0.35;
+    const double muS_low = -0.15;
+    const double muS_high = 0.35;
+    const int maxIter = 200;
+    double muS_min = muS_low;
+    double muS_max = muS_high;
     calculate_particle_yieldFugacity(T, muB, muS_min, muQ);
     double nS_min = calculateSystemNetStrangenessDensity();
     calculate_particle_yieldFugacity(T, muB, muS_max, muQ);
     double nS_max = calculateSystemNetStrangenessDensity();
     if ((nS - nS_min)*(nS - nS_max) > 0) {
-        cout << "No solution for nS = " << nS << " 1/fm^3, with T = "
+        cout << "Warning: no solution for nS = " << nS << " 1/fm^3, with T = "
              << T << " GeV, muB = " << muB << " GeV, muQ = " << muQ
-             << " GeV. nS_min(muS=-0.15GeV) = " << nS_min << " 1/fm^3, "
-             << "nS_max(muS=0.40GeV) = " << nS_max << " 1/fm^3." << endl;
-        exit(1);
+             << " GeV. nS_min(muS=" << muS_low << "GeV) = " << nS_min
+             << " 1/fm^3, nS_max(muS=" << muS_high << "GeV) = " << nS_max
+             << " 1/fm^3." << endl;
+        muS = (std::abs(nS - nS_min) < std::abs(nS - nS_max)
+               ? muS_low : muS_high);
+        return false;
     }
     double muS_mid = 0;
     double nS_mid = 0;
@@ -456,30 +483,35 @@ double particleList::findMuSFromNS(double T, double muB, double muQ,
             nS_min = nS_mid;
         }
         iter++;
-        if (iter > 1000) {
-            cout << "check : " << muS_mid << ", nS_mid = " << nS_mid
-                 << "muS_min = " << muS_min << ", muS_max = "
-                 << muS_max << ", nB = " << nB_mid << endl;
-        }
-    } while (std::abs(muS_max - muS_min) > 1e-10
+    } while (std::abs(muS_max - muS_min) > 1e-10 && iter < maxIter
              && (std::abs(nS_mid - nS) > 1e-8
                  || std::abs((nS_mid - nS)/(nB_mid + 1e-16)) > 1e-4));
-    return(muS_mid);
+    muS = muS_mid;
+    return true;
 }
 
 
-void particleList::findMuSMuQFromNSNQ(double T, double muB, double nS,
+//! Find (muS, muQ) such that the net strangeness density equals nS and
+//! nQ/nB equals nQovernBRatio at the given (T, muB). Requires
+//! calculate_particle_yield() at temperature T beforehand. Returns false
+//! if no solution is found; muS and muQ then hold the best estimate.
+bool particleList::findMuSMuQFromNSNQ(double T, double muB, double nS,
                                       double nQovernBRatio,
                                       double &muS, double &muQ) {
     if (std::abs(muB) < 1e-4) {
         muS = 0.;
         muQ = 0.;
-        return;
+        return true;
     }
-    double muQ_min = -0.1;
-    double muQ_max =  0.1;
-    double muS_min = findMuSFromNS(T, muB, muQ_min, nS);
-    double muS_max = findMuSFromNS(T, muB, muQ_max, nS);
+    const double muQ_low = -0.1;
+    const double muQ_high = 0.1;
+    const int maxIter = 200;
+    double muQ_min = muQ_low;
+    double muQ_max = muQ_high;
+    double muS_min = 0.;
+    double muS_max = 0.;
+    bool ok_min = findMuSFromNS(T, muB, muQ_min, nS, muS_min);
+    bool ok_max = findMuSFromNS(T, muB, muQ_max, nS, muS_max);
     calculate_particle_yieldFugacity(T, muB, muS_min, muQ_min);
     double nQ_min = calculateSystemNetElectricChargeDensity();
     double nB_min = std::abs(calculateSystemNetbaryonDensity());
@@ -490,23 +522,31 @@ void particleList::findMuSMuQFromNSNQ(double T, double muB, double nS,
     double r_min = nQ_min/(nB_min + 1e-16);
     double r_max = nQ_max/(nB_max + 1e-16);
     if ((nQovernBRatio - r_min)*(nQovernBRatio - r_max) > 0) {
-        cout << "No solution for nS = " << nS << " 1/fm^3, nQ/nB = "
+        cout << "Warning: no solution for nS = " << nS << " 1/fm^3, nQ/nB = "
              << nQovernBRatio << ", with T = "
              << T << " GeV, muB = " << muB << " GeV. "
-             << "nQ/nB(muQ=-0.1GeV) = " << r_min
+             << "nQ/nB(muQ=" << muQ_low << "GeV) = " << r_min
              << ", nQ = " << nQ_min << ", nB = " << nB_min
-             << ", nQ/nB(muQ=0.1GeV) = " << r_max
+             << ", nQ/nB(muQ=" << muQ_high << "GeV) = " << r_max
              << ", nQ = " << nQ_max << ", nB = " << nB_max
              << endl;
-        exit(1);
+        if (std::abs(nQovernBRatio - r_min) < std::abs(nQovernBRatio - r_max)) {
+            muQ = muQ_min;
+            muS = muS_min;
+        } else {
+            muQ = muQ_max;
+            muS = muS_max;
+        }
+        return false;
     }
     double muQ_mid = 0;
     double muS_mid = 0;
     double r_mid = 0;
+    bool ok_mid = true;
     int iter = 0;
     do {
         muQ_mid = (muQ_min + muQ_max)/2.;
-        muS_mid = findMuSFromNS(T, muB, muQ_mid, nS);
+        ok_mid = findMuSFromNS(T, muB, muQ_mid, nS, muS_mid);
         calculate_particle_yieldFugacity(T, muB, muS_mid, muQ_mid);
         double nQ_mid = calculateSystemNetElectricChargeDensity();
         double nB_mid = std::abs(calculateSystemNetbaryonDensity());
@@ -519,13 +559,18 @@ void particleList::findMuSMuQFromNSNQ(double T, double muB, double nS,
             r_min = r_mid;
         }
         iter++;
-        if (iter > 1000) {
-            cout << "ratio = " << r_mid << ", muQ = " << muQ_mid
-                 << ", nQ = " << nQ_mid << ", nB = " << nB_mid << endl;
-        }
-    } while (std::abs(r_mid - nQovernBRatio) > 1e-4);
+    } while (std::abs(r_mid - nQovernBRatio) > 1e-4
+             && std::abs(muQ_max - muQ_min) > 1e-10 && iter < maxIter);
     muS = muS_mid;
     muQ = muQ_mid;
+    bool converged = std::abs(r_mid - nQovernBRatio) <= 1e-4;
+    if (!converged) {
+        cout << "Warning: nQ/nB did not converge at T = " << T
+             << " GeV, muB = " << muB << " GeV: nQ/nB = " << r_mid
+             << " (target " << nQovernBRatio << "), muQ = " << muQ
+             << " GeV, muS = " << muS << " GeV." << endl;
+    }
+    return converged && ok_mid;
 }
 
 
@@ -633,6 +678,466 @@ void particleList::calculateSystemEOSfromTable(
 }
 
 
+//! Compute the EoS on a 4D grid of (T, muB, muQ, muS), all in GeV, and
+//! write it to filename. Columns:
+//!   T  muB  muQ  muS  e/T^4  nB/T^3  nQ/T^3  nS/T^3  P/T^4  s/T^3
+//! (the same as calculateSystemEOSfromTable). Rows are ordered with T
+//! slowest and muS fastest: row index = ((iT*nmuB + iB)*nmuQ + iQ)*nmuS + iS.
+//! Rows are written as they are computed, so large grids need little memory.
+void particleList::calculateSystemEOS4D(const GridAxis &T, const GridAxis &muB,
+                                        const GridAxis &muQ,
+                                        const GridAxis &muS,
+                                        string filename) {
+    const GridAxis* axes[4] = {&T, &muB, &muQ, &muS};
+    const char* names[4] = {"T", "muB", "muQ", "muS"};
+    for (int i = 0; i < 4; i++) {
+        if (axes[i]->n < 1) {
+            cout << "Error: calculateSystemEOS4D: the " << names[i]
+                 << " grid needs at least one point." << endl;
+            exit(1);
+        }
+    }
+    if (T.min <= 0. || T.max <= 0.) {
+        cout << "Error: calculateSystemEOS4D: the temperature grid must be "
+             << "positive." << endl;
+        exit(1);
+    }
+
+    long nPoints = static_cast<long>(T.n)*muB.n*muQ.n*muS.n;
+    cout << "calculate the 4D EOS of the system on " << T.n << " x " << muB.n
+         << " x " << muQ.n << " x " << muS.n << " = " << nPoints
+         << " points (T, muB, muQ, muS) ..." << endl;
+
+    ofstream output(filename.c_str());
+    if (!output.is_open()) {
+        cout << "Error: can not open the output file: " << filename << endl;
+        exit(1);
+    }
+    output << "# T [GeV]  muB [GeV]  muQ [GeV]  muS [GeV]  "
+           << "e/T^4  nB/T^3  nQ/T^3  nS/T^3  P/T^4  s/T^3" << endl;
+    output << "# grid: nT = " << T.n << ", nmuB = " << muB.n
+           << ", nmuQ = " << muQ.n << ", nmuS = " << muS.n
+           << " (T slowest, muS fastest)" << endl;
+
+    const double HBARC = 0.19733;
+    const double unitFac = HBARC*HBARC*HBARC;
+    for (int iT = 0; iT < T.n; iT++) {
+        double T_local = T.value(iT);
+        double T3 = T_local*T_local*T_local;
+        double T4 = T3*T_local;
+        cout << "computing for T = " << T_local << " GeV ..." << endl;
+        // cache the mu-independent terms at this temperature
+        calculate_particle_yield(T_local, 0., 0., 0.);
+        for (int iB = 0; iB < muB.n; iB++) {
+            double muB_local = muB.value(iB);
+            for (int iQ = 0; iQ < muQ.n; iQ++) {
+                double muQ_local = muQ.value(iQ);
+                for (int iS = 0; iS < muS.n; iS++) {
+                    double muS_local = muS.value(iS);
+                    calculate_particle_yieldFugacity(T_local, muB_local,
+                                                     muS_local, muQ_local);
+                    double nB = calculateSystemNetbaryonDensity();
+                    double nQ = calculateSystemNetElectricChargeDensity();
+                    double nS = calculateSystemNetStrangenessDensity();
+                    // e and P must be computed before s
+                    double ed = calculateSystemenergyDensity(T_local);
+                    double P = calculateSystemPressure(T_local);
+                    double sd = calculateSystementropyDensity(T_local);
+                    output << scientific << setw(20) << setprecision(8)
+                           << T_local << "  " << muB_local << "  "
+                           << muQ_local << "  " << muS_local << "  "
+                           << ed/T4*unitFac << "  "
+                           << nB/T3*unitFac << "  "
+                           << nQ/T3*unitFac << "  "
+                           << nS/T3*unitFac << "  "
+                           << P/T4*unitFac << "  "
+                           << sd/T3*unitFac << endl;
+                }
+            }
+        }
+    }
+    output.close();
+}
+
+
+std::vector<HadronSpecies> particleList::getHadronSpecies() const {
+    std::vector<HadronSpecies> species;
+    for (auto p : partList) {
+        species.push_back({p->getMass(),
+                           static_cast<double>(p->getSpinfactor()),
+                           p->getSign(), p->getBaryon(),
+                           p->getElectricCharge(), p->getStrangeness()});
+    }
+    return(species);
+}
+
+
+//! Invert the EoS on the grid that iSS's EOS_4D class reads
+//! (iSS_tables/EOS_tables/HRG4D/, EOS_to_use = 20).
+//!
+//! The grid is uniform in the "tilde" variables iSS computes from
+//! (e, nB, nQ, nS), with e, n in natural units (e*hbarc^3, n*hbarc^3):
+//!   T~ = (12 e/(19 pi^2))^(1/4)
+//!   (muB~, muQ~, muS~) = M (nB, nQ, nS)/T~^2,
+//!   M = [[5, -1, 2], [-1, 2, -1], [2, -1, 2]]
+//! At every grid node this solves for (T, muB, muQ, muS) and writes five
+//! binary float32 files HRG_{t,p,mub,muq,mus}_b.dat into outputDir:
+//! a 12-float header {muB~0, muQ~0, muS~0, T~0, dmuB~, dmuQ~, dmuS~, dT~,
+//! NmuB, NmuQ, NmuS, NT}, then the values with muB~ fastest and T~
+//! slowest. T and mu are in GeV and P in GeV/fm^3.
+//!
+//! Nodes whose densities no hadron gas reaches with every |mu_i| <=
+//! m_i - muMargin (e.g. large nB at small e) get the closest allowed
+//! solution; their number is reported.
+void particleList::invertSystemEOS4D(const GridAxis &T_tilde,
+                                     const GridAxis &muB_tilde,
+                                     const GridAxis &muQ_tilde,
+                                     const GridAxis &muS_tilde,
+                                     string outputDir, double muMargin) {
+    const GridAxis* axes[4] = {&T_tilde, &muB_tilde, &muQ_tilde, &muS_tilde};
+    const char* names[4] = {"T_tilde", "muB_tilde", "muQ_tilde", "muS_tilde"};
+    for (int i = 0; i < 4; i++) {
+        if (axes[i]->n < 2 || !(axes[i]->max > axes[i]->min)) {
+            cout << "Error: invertSystemEOS4D: the " << names[i] << " grid "
+                 << "needs at least two points and max > min (iSS requires "
+                 << "a positive spacing)." << endl;
+            exit(1);
+        }
+    }
+    if (T_tilde.min <= 0.) {
+        cout << "Error: invertSystemEOS4D: T_tilde must be positive." << endl;
+        exit(1);
+    }
+
+    const int NT = T_tilde.n, NB = muB_tilde.n, NQ = muQ_tilde.n;
+    const int NS = muS_tilde.n;
+    const long nMu = static_cast<long>(NB)*NQ*NS;
+    const long nNodes = nMu*NT;
+    cout << "invert the 4D EOS on " << NT << " x " << NB << " x " << NQ
+         << " x " << NS << " = " << nNodes << " nodes (T~, muB~, muQ~, muS~)"
+         << " ..." << endl;
+
+    const double HBARC = 0.19733;
+    const double hbarc3 = HBARC*HBARC*HBARC;
+    // inverse of M: (nB, nQ, nS) = T~^2 Minv (muB~, muQ~, muS~)
+    const double Minv[3][3] = {{1./3., 0., -1./3.},
+                               {0., 2./3., 1./3.},
+                               {-1./3., 1./3., 1.}};
+
+    std::vector<float> T_out(nNodes), P_out(nNodes), muB_out(nNodes);
+    std::vector<float> muQ_out(nNodes), muS_out(nNodes);
+    const std::vector<HadronSpecies> species = getHadronSpecies();
+    long nUnreached = 0;
+
+    for (int iT = 0; iT < NT; iT++) {
+        const double Tt = T_tilde.value(iT);
+        const double e = 19.*M_PI*M_PI/12.*Tt*Tt*Tt*Tt;   // GeV^4
+        long nUnreachedT = 0;
+        #pragma omp parallel reduction(+:nUnreachedT)
+        {
+            HRGInverter inverter(species, muMargin);
+            double mu_guess[3] = {0., 0., 0.};
+            #pragma omp for schedule(dynamic, 16)
+            for (long iMu = 0; iMu < nMu; iMu++) {
+                // iMu = (iS*NQ + iQ)*NB + iB, as in iSS
+                const int iB = iMu % NB;
+                const int iQ = (iMu/NB) % NQ;
+                const int iS = iMu/(static_cast<long>(NB)*NQ);
+                const double mut[3] = {muB_tilde.value(iB),
+                                       muQ_tilde.value(iQ),
+                                       muS_tilde.value(iS)};
+                double n[3];
+                for (int a = 0; a < 3; a++) {
+                    n[a] = Tt*Tt*(Minv[a][0]*mut[0] + Minv[a][1]*mut[1]
+                                  + Minv[a][2]*mut[2]);
+                }
+                HRGInversionResult res = inverter.solve(e, n, mu_guess);
+                if (!res.converged) nUnreachedT++;
+                for (int a = 0; a < 3; a++) mu_guess[a] = res.mu[a];
+                const long idx = iT*nMu + iMu;
+                T_out[idx] = static_cast<float>(res.T);
+                P_out[idx] = static_cast<float>(res.P/hbarc3);   // GeV/fm^3
+                muB_out[idx] = static_cast<float>(res.mu[0]);
+                muQ_out[idx] = static_cast<float>(res.mu[1]);
+                muS_out[idx] = static_cast<float>(res.mu[2]);
+            }
+        }
+        nUnreached += nUnreachedT;
+        cout << "  T~ = " << Tt << " GeV (e = " << e/hbarc3
+             << " GeV/fm^3): " << nUnreachedT << " of " << nMu
+             << " nodes not reachable" << endl;
+    }
+
+    // write the tables
+    mkdir(outputDir.c_str(), 0755);
+    const float header[12] = {
+        static_cast<float>(muB_tilde.min), static_cast<float>(muQ_tilde.min),
+        static_cast<float>(muS_tilde.min), static_cast<float>(T_tilde.min),
+        static_cast<float>(muB_tilde.value(1) - muB_tilde.min),
+        static_cast<float>(muQ_tilde.value(1) - muQ_tilde.min),
+        static_cast<float>(muS_tilde.value(1) - muS_tilde.min),
+        static_cast<float>(T_tilde.value(1) - T_tilde.min),
+        static_cast<float>(NB), static_cast<float>(NQ),
+        static_cast<float>(NS), static_cast<float>(NT)};
+    const std::pair<const char*, const std::vector<float>*> tables[5] = {
+        {"t", &T_out}, {"p", &P_out}, {"mub", &muB_out}, {"muq", &muQ_out},
+        {"mus", &muS_out}};
+    for (const auto &table : tables) {
+        string filename = outputDir + "/HRG_" + table.first + "_b.dat";
+        ofstream out(filename.c_str(), ios::binary);
+        if (!out.is_open()) {
+            cout << "Error: can not open the output file: " << filename
+                 << endl;
+            exit(1);
+        }
+        out.write(reinterpret_cast<const char*>(header), sizeof(header));
+        out.write(reinterpret_cast<const char*>(table.second->data()),
+                  table.second->size()*sizeof(float));
+        out.close();
+    }
+    cout << "Wrote " << outputDir << "/HRG_{t,p,mub,muq,mus}_b.dat. "
+         << nUnreached << " of " << nNodes << " nodes ("
+         << 100.*nUnreached/nNodes << "%) lie outside the reachable region "
+         << "and use the closest allowed solution." << endl;
+}
+
+
+namespace {
+
+const double kHBARC = 0.19733;
+const double kHBARC3 = kHBARC*kHBARC*kHBARC;
+
+//! iSS needs at least two points on each axis and a positive spacing
+void checkAxis(const char* func, const char* name, const GridAxis &axis,
+               bool positive) {
+    if (axis.n < 2 || !(axis.max > axis.min) || (positive && axis.min <= 0.)) {
+        cout << "Error: " << func << ": the " << name << " grid needs at "
+             << "least two points, max > min" << (positive ? " and min > 0" : "")
+             << "." << endl;
+        exit(1);
+    }
+}
+
+void writeTextRows(const string &filename, const string &header,
+                   const std::vector<std::vector<double>> &rows) {
+    ofstream out(filename.c_str());
+    if (!out.is_open()) {
+        cout << "Error: can not open the output file: " << filename << endl;
+        exit(1);
+    }
+    out << "# " << header << endl;
+    out << std::scientific << std::setprecision(6);
+    for (const auto &row : rows) {
+        for (std::size_t i = 0; i < row.size(); i++)
+            out << (i == 0 ? "" : "  ") << row[i];
+        out << endl;
+    }
+}
+
+}  // namespace
+
+
+//! iSS's HRGEOS_PST table (mu = 0): rows of e [GeV/fm^3], P [GeV/fm^3],
+//! s [1/fm^3], T [GeV], cs^2 on a uniform e grid. iSS reads the first
+//! four columns.
+void particleList::invertSystemEOS_PST(GridAxis ed, string filename) {
+    checkAxis("invertSystemEOS_PST", "e", ed, true);
+    cout << "invert the EOS at mu = 0 on " << ed.n << " e points ..." << endl;
+    const std::vector<HadronSpecies> species = getHadronSpecies();
+    std::vector<std::vector<double>> rows(ed.n);
+    long nUnreached = 0;
+    #pragma omp parallel reduction(+:nUnreached)
+    {
+        HRGInverter inverter(species);
+        inverter.setFreeCharges(false, false, false);
+        HRGThermo thermo(species);
+        const double mu0[3] = {0., 0., 0.}, n0[3] = {0., 0., 0.};
+        #pragma omp for schedule(dynamic, 8)
+        for (int i = 0; i < ed.n; i++) {
+            const double e = ed.value(i);
+            HRGInversionResult res = inverter.solve(e*kHBARC3, n0, mu0);
+            if (!res.converged) nUnreached++;
+            const double T = res.T, P = res.P/kHBARC3;
+            // cs^2 = dP/de at mu = 0, by a central difference in T
+            const double h = 1e-4*T;
+            HRGThermo::State up, dn;
+            thermo.setTemperature(T + h);
+            thermo.evaluate(mu0, up);
+            thermo.setTemperature(T - h);
+            thermo.evaluate(mu0, dn);
+            const double cs2 = (up.P - dn.P)/(up.e - dn.e);
+            rows[i] = {e, P, (e + P)/T, T, cs2};
+        }
+    }
+    writeTextRows(filename, "e [GeV/fm^3]  P [GeV/fm^3]  s [1/fm^3]  "
+                  "T [GeV]  cs^2", rows);
+    cout << "Wrote " << filename << ". " << nUnreached << " of " << ed.n
+         << " points need T outside the solver's range." << endl;
+}
+
+
+//! iSS's HRGNEOS_{B,BQS} tables (EOS_to_use 12 and 14). For each of the
+//! ed.n uniform e values, NnB rows with nB uniform in [0, nBmax(e)],
+//! where nBmax(e) is the nB at which muB = muBmax. Columns: e [GeV/fm^3],
+//! nB [1/fm^3], P [GeV/fm^3], T [GeV], muB, muS, muQ [GeV].
+//! The constraints are
+//!   mode 0 (NEoS-B):   muQ = muS = 0
+//!   mode 1 (NEoS-BS):  muQ = 0, nS = 0
+//!   mode 2 (NEoS-BQS): nS = 0, nQ = nQovernB*nB
+void particleList::invertSystemEOS_NEoS2D(int mode, GridAxis ed, int NnB,
+                                          double muBmax, double nQovernB,
+                                          string filename) {
+    const char* func = "invertSystemEOS_NEoS2D";
+    checkAxis(func, "e", ed, true);
+    if (mode < 0 || mode > 2 || NnB < 2 || !(muBmax > 0.)) {
+        cout << "Error: " << func << ": needs mode 0, 1 or 2, NnB >= 2 and "
+             << "muBmax > 0." << endl;
+        exit(1);
+    }
+    const char* names[3] = {"NEoS-B", "NEoS-BS", "NEoS-BQS"};
+    cout << "invert the " << names[mode] << " EOS on " << ed.n << " x "
+         << NnB << " (e, nB) points, nB up to muB = " << muBmax << " GeV ..."
+         << endl;
+    const std::vector<HadronSpecies> species = getHadronSpecies();
+    std::vector<std::vector<double>> rows(static_cast<long>(ed.n)*NnB);
+    long nUnreached = 0;
+    #pragma omp parallel reduction(+:nUnreached)
+    {
+        HRGInverter inverter(species);
+        inverter.setFreeCharges(true, mode == 2, mode >= 1);
+        // densities in GeV^3 for a given nB [1/fm^3]
+        auto target = [&](double nB, double n[3]) {
+            n[0] = nB*kHBARC3;
+            n[1] = (mode == 2 ? nQovernB*nB*kHBARC3 : 0.);
+            n[2] = 0.;
+        };
+        #pragma omp for schedule(dynamic, 1)
+        for (int i = 0; i < ed.n; i++) {
+            const double e = ed.value(i);
+            const double eNat = e*kHBARC3;
+            // nBmax: muB grows with nB at fixed e; bisect for muB = muBmax.
+            // e >= m_N nB bounds nB, so muB(e/m_N) is at the mu limit.
+            double lo = 0., hi = e/0.938;
+            for (int it = 0; it < 60; it++) {
+                double mid = 0.5*(lo + hi), n[3], guess[3] = {0., 0., 0.};
+                target(mid, n);
+                HRGInversionResult r = inverter.solve(eNat, n, guess);
+                if (r.mu[0] < muBmax) lo = mid; else hi = mid;
+            }
+            const double nBmax = 0.5*(lo + hi);
+            double guess[3] = {0., 0., 0.};
+            for (int j = 0; j < NnB; j++) {
+                const double nB = nBmax*j/(NnB - 1.);
+                double n[3];
+                target(nB, n);
+                HRGInversionResult r = inverter.solve(eNat, n, guess);
+                if (!r.converged) nUnreached++;
+                for (int a = 0; a < 3; a++) guess[a] = r.mu[a];
+                rows[static_cast<long>(i)*NnB + j] = {
+                    e, nB, r.P/kHBARC3, r.T, r.mu[0], r.mu[2], r.mu[1]};
+            }
+        }
+    }
+    writeTextRows(filename, "e[GeV/fm^3]  nB[1/fm^3]  P[GeV/fm^3]  T[GeV]  "
+                  "muB[GeV]  muS[GeV]  muQ[GeV]", rows);
+    cout << "Wrote " << filename << ". " << nUnreached << " of "
+         << rows.size() << " points were not reached." << endl;
+}
+
+
+//! iSS's NEOS3D_StrangNeutral table (nS = 0), read by
+//! read_FOdata::read_in_HRG_EOS_binary: float32 records {e [GeV/fm^3],
+//! nB [1/fm^3], nQ [1/fm^3], P [GeV/fm^3], T, muB, muS, muQ [GeV]}, with
+//! e slowest and nQ fastest. For each e, nB runs uniformly over
+//! [0, nBmax(e)], where nBmax(e) is the largest nB at muB = muBmax for
+//! muQ in {-muQmax, 0, muQmax}. For each (e, nB), nQ runs uniformly
+//! between its values at muQ = -muQmax and +muQmax. iSS hard-codes
+//! NnB = NnQ = 40. muQmax must stay below m_pi - 0.01 GeV, where the
+//! solver stops.
+void particleList::invertSystemEOS3D_StrangeNeutral(
+        GridAxis ed, int NnB, int NnQ, double muBmax, double muQmax,
+        string filename) {
+    const char* func = "invertSystemEOS3D_StrangeNeutral";
+    checkAxis(func, "e", ed, true);
+    if (NnB < 2 || NnQ < 2 || !(muBmax > 0.) || !(muQmax > 0.)) {
+        cout << "Error: " << func << ": needs NnB, NnQ >= 2 and positive "
+             << "muBmax, muQmax." << endl;
+        exit(1);
+    }
+    if (NnB != 40 || NnQ != 40) {
+        cout << "Warning: " << func << ": iSS reads this table with "
+             << "NnB = NnQ = 40." << endl;
+    }
+    cout << "invert the strangeness-neutral 3D EOS on " << ed.n << " x "
+         << NnB << " x " << NnQ << " (e, nB, nQ) points ..." << endl;
+    const std::vector<HadronSpecies> species = getHadronSpecies();
+    const long nRows = static_cast<long>(ed.n)*NnB;
+    std::vector<float> out(nRows*NnQ*8);
+    std::vector<double> nBmax(ed.n, 0.);
+    long nUnreached = 0;
+    #pragma omp parallel reduction(+:nUnreached)
+    {
+        HRGInverter full(species), muFixed(species);
+        // nBmax(e): only muS is solved for, at fixed muB and muQ
+        muFixed.setFreeCharges(false, false, true);
+        #pragma omp for schedule(dynamic, 1)
+        for (int i = 0; i < ed.n; i++) {
+            const double eNat = ed.value(i)*kHBARC3;
+            const double n[3] = {0., 0., 0.};
+            for (double q : {-muQmax, 0., muQmax}) {
+                const double guess[3] = {muBmax, q, 0.};
+                HRGInversionResult r = muFixed.solve(eNat, n, guess);
+                if (!r.converged) nUnreached++;
+                nBmax[i] = std::max(nBmax[i], r.n[0]/kHBARC3);
+            }
+        }
+        // nQ range: muB and muS solved for, at fixed muQ
+        muFixed.setFreeCharges(true, false, true);
+        #pragma omp for schedule(dynamic, 1)
+        for (long row = 0; row < nRows; row++) {
+            const int i = row/NnB, j = row % NnB;
+            const double e = ed.value(i), eNat = e*kHBARC3;
+            const double nB = nBmax[i]*j/(NnB - 1.);
+            const double n[3] = {nB*kHBARC3, 0., 0.};
+            double nQrange[2];
+            double guess[3] = {0., 0., 0.};
+            for (int k = 0; k < 2; k++) {
+                const double g[3] = {0., (k == 0 ? -muQmax : muQmax), 0.};
+                HRGInversionResult r = muFixed.solve(eNat, n, g);
+                if (!r.converged) nUnreached++;
+                nQrange[k] = r.n[1]/kHBARC3;
+                if (k == 0) for (int a = 0; a < 3; a++) guess[a] = r.mu[a];
+            }
+            for (int k = 0; k < NnQ; k++) {
+                const double nQ = (nQrange[0]
+                    + (nQrange[1] - nQrange[0])*k/(NnQ - 1.));
+                const double nt[3] = {nB*kHBARC3, nQ*kHBARC3, 0.};
+                HRGInversionResult r = full.solve(eNat, nt, guess);
+                if (!r.converged) nUnreached++;
+                for (int a = 0; a < 3; a++) guess[a] = r.mu[a];
+                const float rec[8] = {
+                    static_cast<float>(e), static_cast<float>(nB),
+                    static_cast<float>(nQ),
+                    static_cast<float>(r.P/kHBARC3), static_cast<float>(r.T),
+                    static_cast<float>(r.mu[0]), static_cast<float>(r.mu[2]),
+                    static_cast<float>(r.mu[1])};
+                std::copy(rec, rec + 8, out.begin() + (row*NnQ + k)*8);
+            }
+        }
+    }
+    ofstream outFile(filename.c_str(), ios::binary);
+    if (!outFile.is_open()) {
+        cout << "Error: can not open the output file: " << filename << endl;
+        exit(1);
+    }
+    outFile.write(reinterpret_cast<const char*>(out.data()),
+                  out.size()*sizeof(float));
+    outFile.close();
+    cout << "Wrote " << filename << ". " << nUnreached << " solves did not "
+         << "reach their target." << endl;
+}
+
+
 void particleList::calculateSystemEOS2D(double mu_S, double mu_Q) {
     // calculate the EOS of given system, e, p, s as functions of T and mu_B
     // at given mu_S and mu_Q
@@ -686,7 +1191,7 @@ void particleList::calculateSystemEOS2D(double mu_S, double mu_Q) {
     ostringstream EOSfilename;
     EOSfilename << "./EOS2D_muS_" << mu_S << "_muQ_" << mu_Q << ".dat";
     ofstream output(EOSfilename.str().c_str());
-    output << "# T [GeV]  muB [GeV]  e/T^4  nB/T^3  s/T^3  P/T^3  "
+    output << "# T [GeV]  muB [GeV]  e/T^4  nB/T^3  s/T^3  P/T^4  "
            << "nS/T^3  nQ/T^3" << endl;
     for (int i = 0; i < nT; i++) {
         double T3 = pow(temp_ptr[i], 3);
@@ -728,6 +1233,7 @@ void particleList::calculateSystemEOS2DNS(double n_S, double mu_Q) {
 
     std::vector<double> temp_ptr(nT, 0.);
     std::vector<double> muB_ptr(nmuB, 0.);
+    int nFailed = 0;
     for (int i = 0; i < nT; i++) {
         temp_ptr[i] = T_i + i*dT;
     }
@@ -745,7 +1251,9 @@ void particleList::calculateSystemEOS2DNS(double n_S, double mu_Q) {
         calculate_particle_yield(temp_ptr[i], 0., 0., 0.);
         for (int j = 0; j < nmuB; j++) {
             int idx = i*nmuB + j;
-            double mu_S = findMuSFromNS(temp_ptr[i], muB_ptr[j], mu_Q, n_S);
+            double mu_S = 0.;
+            if (!findMuSFromNS(temp_ptr[i], muB_ptr[j], mu_Q, n_S, mu_S))
+                nFailed++;
             calculate_particle_yieldFugacity(temp_ptr[i], muB_ptr[j],
                                              mu_S, mu_Q);
             net_baryon_ptr[idx] = calculateSystemNetbaryonDensity();
@@ -761,11 +1269,17 @@ void particleList::calculateSystemEOS2DNS(double n_S, double mu_Q) {
         }
     }
 
+    if (nFailed > 0) {
+        cout << "Warning: the chemical potential search failed at "
+             << nFailed << " grid points; they use the closest bound."
+             << endl;
+    }
+
     // output EOS table
     ostringstream EOSfilename;
     EOSfilename << "./EOS2D_nS_" << n_S << "_muQ_" << mu_Q << ".dat";
     ofstream output(EOSfilename.str().c_str());
-    output << "# T [GeV]  muB [GeV]  e/T^4  nB/T^3  s/T^3  P/T^3  "
+    output << "# T [GeV]  muB [GeV]  e/T^4  nB/T^3  s/T^3  P/T^4  "
            << "muS [GeV]  nQ/T^3" << endl;
     for (int i = 0; i < nT; i++) {
         double T3 = pow(temp_ptr[i], 3);
@@ -807,6 +1321,7 @@ void particleList::calculateSystemEOS2DNSNQ(double n_S, double nQovernB) {
 
     std::vector<double> temp_ptr(nT, 0.);
     std::vector<double> muB_ptr(nmuB, 0.);
+    int nFailed = 0;
     for (int i = 0; i < nT; i++) {
         temp_ptr[i] = T_i + i*dT;
     }
@@ -827,8 +1342,9 @@ void particleList::calculateSystemEOS2DNSNQ(double n_S, double nQovernB) {
             int idx = i*nmuB + j;
             double mu_S = 0.;
             double mu_Q = 0.;
-            findMuSMuQFromNSNQ(temp_ptr[i], muB_ptr[j], n_S, nQovernB,
-                               mu_S, mu_Q);
+            if (!findMuSMuQFromNSNQ(temp_ptr[i], muB_ptr[j], n_S, nQovernB,
+                                    mu_S, mu_Q))
+                nFailed++;
             calculate_particle_yieldFugacity(temp_ptr[i], muB_ptr[j],
                                              mu_S, mu_Q);
             net_baryon_ptr[idx] = calculateSystemNetbaryonDensity();
@@ -848,11 +1364,17 @@ void particleList::calculateSystemEOS2DNSNQ(double n_S, double nQovernB) {
         }
     }
 
+    if (nFailed > 0) {
+        cout << "Warning: the chemical potential search failed at "
+             << nFailed << " grid points; they use the closest bound."
+             << endl;
+    }
+
     // output EOS table
     ostringstream EOSfilename;
     EOSfilename << "./EOS2D_nS_" << n_S << "_nQovernB_" << nQovernB << ".dat";
     ofstream output(EOSfilename.str().c_str());
-    output << "# T [GeV]  muB [GeV]  e/T^4  nB/T^3  s/T^3  P/T^3  "
+    output << "# T [GeV]  muB [GeV]  e/T^4  nB/T^3  s/T^3  P/T^4  "
            << "muS [GeV]  muQ [GeV]" << endl;
     for (int i = 0; i < nT; i++) {
         double T3 = pow(temp_ptr[i], 3);
@@ -899,6 +1421,7 @@ void particleList::calculateSystemEOS3DNS(double n_S) {
     std::vector<double> temp_ptr(nT, 0.);
     std::vector<double> muB_ptr(nmuB, 0.);
     std::vector<double> muQ_ptr(nmuQ, 0.);
+    int nFailed = 0;
     for (int i = 0; i < nT; i++) {
         temp_ptr[i] = T_i + i*dT;
     }
@@ -921,8 +1444,10 @@ void particleList::calculateSystemEOS3DNS(double n_S) {
         for (int j = 0; j < nmuB; j++) {
             for (int k = 0; k < nmuQ; k++) {
                 int idx = i*nmuB*nmuQ + j*nmuQ + k;
-                double mu_S = findMuSFromNS(
-                        temp_ptr[i], muB_ptr[j], muQ_ptr[k], n_S);
+                double mu_S = 0.;
+                if (!findMuSFromNS(temp_ptr[i], muB_ptr[j], muQ_ptr[k], n_S,
+                                   mu_S))
+                    nFailed++;
                 calculate_particle_yieldFugacity(temp_ptr[i], muB_ptr[j],
                                                  mu_S, muQ_ptr[k]);
                 net_baryon_ptr[idx] = calculateSystemNetbaryonDensity();
@@ -941,11 +1466,17 @@ void particleList::calculateSystemEOS3DNS(double n_S) {
         }
     }
 
+    if (nFailed > 0) {
+        cout << "Warning: the chemical potential search failed at "
+             << nFailed << " grid points; they use the closest bound."
+             << endl;
+    }
+
     // output EOS table
     ostringstream EOSfilename;
     EOSfilename << "./EOS3D_nS_" << n_S << ".dat";
     ofstream output(EOSfilename.str().c_str());
-    output << "# T [GeV]  muB [GeV]  muQ [GeV] e/T^4  nB/T^3  s/T^3  P/T^3  "
+    output << "# T [GeV]  muB [GeV]  muQ [GeV] e/T^4  nB/T^3  s/T^3  P/T^4  "
            << "muS [GeV]  nQ/T^3" << endl;
     for (int i = 0; i < nT; i++) {
         double T3 = pow(temp_ptr[i], 3);
@@ -975,4 +1506,125 @@ void particleList::printParticleContributions() {
              << partList[i]->getParticleYield() << "  "
              << partList[i]->getEnergyDensity() << endl;
     }
+}
+
+
+//! The delta f coefficients at each row (e, nB, P, T, muB, muS, muQ) of a
+//! NEoS 2D table (invertSystemEOS_NEoS2D), as iSS's FSSW reads them:
+//!   ceFile:    e, nB, c2_hat, zeta_hat [GeV/fm^3], eta_hat [GeV/fm^3]
+//!   mom22File: e, nB, eps_shear, eps_Pi_uu, eps_Pi_tr, eps_Pi_Bu,
+//!              eps_Pi_Su, eps_Pi_Qu
+//! iSS reads them for EOS_to_use = 14, so pass the HRGNEOS_BQS table.
+//! The coefficients use the converged quantum-statistics series and the
+//! EoS tables a 5-term one, so their P can differ where a boson's mu is
+//! close to its mass; the program prints the largest difference.
+void particleList::writeDeltafCoefficients2D(string eosTable, string ceFile,
+                                             string mom22File) {
+    ifstream in(eosTable.c_str());
+    if (!in.is_open()) {
+        cout << "Error: writeDeltafCoefficients2D: can not open "
+             << eosTable << endl;
+        exit(1);
+    }
+    std::vector<std::vector<double>> eos;
+    string line;
+    while (std::getline(in, line)) {
+        if (line.empty() || line[0] == '#') continue;
+        std::istringstream ss(line);
+        std::vector<double> row(7);
+        for (auto &x : row) ss >> x;
+        if (ss.fail()) {
+            cout << "Error: writeDeltafCoefficients2D: " << eosTable
+                 << " needs 7 columns (e nB P T muB muS muQ)" << endl;
+            exit(1);
+        }
+        eos.push_back(row);
+    }
+    const long n = eos.size();
+    DeltafCoefficientCalculator calc(getHadronSpecies());
+    std::vector<std::vector<double>> ce(n), mom22(n);
+    double maxRelDP = 0.;
+    #pragma omp parallel for schedule(dynamic, 64) reduction(max:maxRelDP)
+    for (long i = 0; i < n; i++) {
+        const auto &r = eos[i];
+        const double mu[3] = {r[4], r[6], r[5]};   // (muB, muQ, muS)
+        const DeltafCoefficients c = calc.compute(r[3], mu);
+        ce[i] = {r[0], r[1], c.c2_hat, c.zeta_hat, c.eta_hat};
+        mom22[i] = {r[0], r[1], c.eps_shear, c.eps_Pi_uu, c.eps_Pi_tr,
+                    c.eps_Pi_B, c.eps_Pi_S, c.eps_Pi_Q};
+        maxRelDP = std::max(maxRelDP, std::abs(c.P/r[2] - 1.));
+    }
+    writeTextRows(ceFile, "e(GeV/fm^3)  rho_B(1/fm^3)  c2_hat  "
+                  "zeta_hat(GeV/fm^3)  eta_hat(GeV/fm^3)", ce);
+    writeTextRows(mom22File, "e(GeV/fm^3)  rho_B(1/fm^3)  eps_shear  "
+                  "eps_Pi_uu  eps_Pi_tr  eps_Pi_Bu  eps_Pi_Su  eps_Pi_Qu",
+                  mom22);
+    cout << "Wrote " << ceFile << " and " << mom22File << " (" << n
+         << " points). P from the converged series differs from the "
+         << "table's P by at most " << 100.*maxRelDP << "%." << endl;
+}
+
+
+//! The delta f coefficients at each node of a 4D table
+//! (invertSystemEOS4D), for iSS's EOS_4D::read_dfCoeffs_binary: no
+//! header, then one float32 record per node, in the node order of
+//! HRG_t_b.dat: {c2_hat, zeta_hat, eta_hat} in ceFile and {eps_shear,
+//! eps_Pi_uu, eps_Pi_tr, eps_Pi_Bu, eps_Pi_Su, eps_Pi_Qu} in mom22File.
+void particleList::writeDeltafCoefficients4D(string eosDir, string ceFile,
+                                             string mom22File) {
+    const char* names[5] = {"t", "mub", "muq", "mus", "p"};
+    std::vector<float> table[5];
+    std::vector<float> header0;
+    for (int k = 0; k < 5; k++) {
+        string filename = eosDir + "/HRG_" + names[k] + "_b.dat";
+        ifstream in(filename.c_str(), ios::binary);
+        if (!in.is_open()) {
+            cout << "Error: writeDeltafCoefficients4D: can not open "
+                 << filename << endl;
+            exit(1);
+        }
+        std::vector<float> header(12);
+        in.read(reinterpret_cast<char*>(header.data()), 12*sizeof(float));
+        float x;
+        while (in.read(reinterpret_cast<char*>(&x), sizeof(float)))
+            table[k].push_back(x);
+        const double nNodes = static_cast<double>(header[8])*header[9]
+                              *header[10]*header[11];
+        if (k == 0) header0 = header;
+        if (header != header0 || table[k].size() != nNodes) {
+            cout << "Error: writeDeltafCoefficients4D: " << filename
+                 << " does not match the grid of HRG_t_b.dat" << endl;
+            exit(1);
+        }
+    }
+    const long n = table[0].size();
+    DeltafCoefficientCalculator calc(getHadronSpecies());
+    std::vector<float> ce(3*n), mom22(6*n);
+    double maxRelDP = 0.;
+    #pragma omp parallel for schedule(dynamic, 256) reduction(max:maxRelDP)
+    for (long i = 0; i < n; i++) {
+        const double mu[3] = {table[1][i], table[2][i], table[3][i]};
+        const DeltafCoefficients c = calc.compute(table[0][i], mu);
+        const double cev[3] = {c.c2_hat, c.zeta_hat, c.eta_hat};
+        const double mv[6] = {c.eps_shear, c.eps_Pi_uu, c.eps_Pi_tr,
+                              c.eps_Pi_B, c.eps_Pi_S, c.eps_Pi_Q};
+        for (int k = 0; k < 3; k++) ce[3*i + k] = static_cast<float>(cev[k]);
+        for (int k = 0; k < 6; k++) mom22[6*i + k] = static_cast<float>(mv[k]);
+        maxRelDP = std::max(maxRelDP, std::abs(c.P/table[4][i] - 1.));
+    }
+    const std::pair<const string*, const std::vector<float>*> files[2] = {
+        {&ceFile, &ce}, {&mom22File, &mom22}};
+    for (const auto &f : files) {
+        ofstream out(f.first->c_str(), ios::binary);
+        if (!out.is_open()) {
+            cout << "Error: can not open the output file: " << *f.first
+                 << endl;
+            exit(1);
+        }
+        out.write(reinterpret_cast<const char*>(f.second->data()),
+                  f.second->size()*sizeof(float));
+    }
+    cout << "Wrote " << ceFile << " and " << mom22File << " (" << n
+         << " nodes). P from the converged series differs from the "
+         << "table's P by at most " << 100.*maxRelDP << "%." << endl;
 }

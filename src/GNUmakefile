@@ -10,7 +10,12 @@
 ##			distclean	remove all objectsfiles and binaries
 ##  
 
-CC := g++-13
+# Use the newest versioned GNU g++ (g++-N) on the PATH, else plain g++.
+# On macOS, plain g++ is Apple clang, which does not support -fopenmp,
+# so install GCC (e.g. via Homebrew). Override with: make CC=<compiler>
+CC := $(shell for v in $$(seq 30 -1 9); do \
+          command -v g++-$$v >/dev/null 2>&1 && { echo g++-$$v; exit 0; }; \
+      done; echo g++)
 CFLAGS := -g -O3 $(shell gsl-config --cflags) -fopenmp
 
 RM		=	rm -f
@@ -25,8 +30,10 @@ MAIN		=	HadronResonanceGas.e
 endif
 
 SRC		=	main.cpp particle.cpp particleList.cpp Chemical_potential.cpp Table2D.cpp Arsenal.cpp \
+			HRGThermo.cpp DeltafCoefficients.cpp \
 
 INC		= 	particle.h Stopwatch.h particleList.h Chemical_potential.h Table2D.h Arsenal.h \
+			HRGThermo.h DeltafCoefficients.h \
 
 # -------------------------------------------------
 
@@ -42,8 +49,6 @@ INSTPATH	=	../
 $(OBJDIR)/%.o: %.cpp
 	$(CC) $(CFLAGS) -c $< -o $@
 
-%.cpp:
-	if [ -f $@ ] ; then touch $@ ; else false ; fi
 
 # -------------------------------------------------
 
@@ -72,4 +77,4 @@ install:	$(TARGET)
 		cp $(TARGET) $(INSTPATH)
 
 # --------------- Dependencies -------------------
-main.cpp : Stopwatch.h
+$(OBJDIR)/main.o : Stopwatch.h
