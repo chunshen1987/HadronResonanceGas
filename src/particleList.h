@@ -8,6 +8,7 @@
 
 #include "./particle.h"
 #include "./Chemical_potential.h"
+#include "./HRGThermo.h"
 
 using namespace std;
 
@@ -70,6 +71,15 @@ class particleList {
     void calculateSystemEOS4D(const GridAxis &T, const GridAxis &muB,
                               const GridAxis &muQ, const GridAxis &muS,
                               string filename = "EOS4D.dat");
+
+    //! the species in the list, for HRGThermo
+    std::vector<HadronSpecies> getHadronSpecies() const;
+
+    void invertSystemEOS4D(const GridAxis &T_tilde, const GridAxis &muB_tilde,
+                           const GridAxis &muQ_tilde,
+                           const GridAxis &muS_tilde,
+                           string outputDir = "HRG4D",
+                           double muMargin = 0.01);
 
     int get_particle_idx(int particle_monval);
     void calculate_particle_chemical_potential(

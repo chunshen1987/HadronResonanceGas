@@ -7,6 +7,8 @@
 #include <cmath>
 #include <iomanip>
 
+#include <sys/stat.h>
+
 #include "particleList.h"
 
 using namespace std;
@@ -753,6 +755,148 @@ void particleList::calculateSystemEOS4D(const GridAxis &T, const GridAxis &muB,
         }
     }
     output.close();
+}
+
+
+std::vector<HadronSpecies> particleList::getHadronSpecies() const {
+    std::vector<HadronSpecies> species;
+    for (auto p : partList) {
+        species.push_back({p->getMass(),
+                           static_cast<double>(p->getSpinfactor()),
+                           p->getSign(), p->getBaryon(),
+                           p->getElectricCharge(), p->getStrangeness()});
+    }
+    return(species);
+}
+
+
+//! Invert the EoS on the grid that iSS's EOS_4D class reads
+//! (iSS_tables/EOS_tables/HRG4D/, EOS_to_use = 20).
+//!
+//! The grid is uniform in the "tilde" variables iSS computes from
+//! (e, nB, nQ, nS), with e, n in natural units (e*hbarc^3, n*hbarc^3):
+//!   T~ = (12 e/(19 pi^2))^(1/4)
+//!   (muB~, muQ~, muS~) = M (nB, nQ, nS)/T~^2,
+//!   M = [[5, -1, 2], [-1, 2, -1], [2, -1, 2]]
+//! At every grid node this solves for (T, muB, muQ, muS) and writes five
+//! binary float32 files HRG_{t,p,mub,muq,mus}_b.dat into outputDir:
+//! a 12-float header {muB~0, muQ~0, muS~0, T~0, dmuB~, dmuQ~, dmuS~, dT~,
+//! NmuB, NmuQ, NmuS, NT}, then the values with muB~ fastest and T~
+//! slowest. T and mu are in GeV and P in GeV/fm^3.
+//!
+//! Nodes whose densities no hadron gas reaches with every |mu_i| <=
+//! m_i - muMargin (e.g. large nB at small e) get the closest allowed
+//! solution; their number is reported.
+void particleList::invertSystemEOS4D(const GridAxis &T_tilde,
+                                     const GridAxis &muB_tilde,
+                                     const GridAxis &muQ_tilde,
+                                     const GridAxis &muS_tilde,
+                                     string outputDir, double muMargin) {
+    const GridAxis* axes[4] = {&T_tilde, &muB_tilde, &muQ_tilde, &muS_tilde};
+    const char* names[4] = {"T_tilde", "muB_tilde", "muQ_tilde", "muS_tilde"};
+    for (int i = 0; i < 4; i++) {
+        if (axes[i]->n < 2 || !(axes[i]->max > axes[i]->min)) {
+            cout << "Error: invertSystemEOS4D: the " << names[i] << " grid "
+                 << "needs at least two points and max > min (iSS requires "
+                 << "a positive spacing)." << endl;
+            exit(1);
+        }
+    }
+    if (T_tilde.min <= 0.) {
+        cout << "Error: invertSystemEOS4D: T_tilde must be positive." << endl;
+        exit(1);
+    }
+
+    const int NT = T_tilde.n, NB = muB_tilde.n, NQ = muQ_tilde.n;
+    const int NS = muS_tilde.n;
+    const long nMu = static_cast<long>(NB)*NQ*NS;
+    const long nNodes = nMu*NT;
+    cout << "invert the 4D EOS on " << NT << " x " << NB << " x " << NQ
+         << " x " << NS << " = " << nNodes << " nodes (T~, muB~, muQ~, muS~)"
+         << " ..." << endl;
+
+    const double HBARC = 0.19733;
+    const double hbarc3 = HBARC*HBARC*HBARC;
+    // inverse of M: (nB, nQ, nS) = T~^2 Minv (muB~, muQ~, muS~)
+    const double Minv[3][3] = {{1./3., 0., -1./3.},
+                               {0., 2./3., 1./3.},
+                               {-1./3., 1./3., 1.}};
+
+    std::vector<float> T_out(nNodes), P_out(nNodes), muB_out(nNodes);
+    std::vector<float> muQ_out(nNodes), muS_out(nNodes);
+    const std::vector<HadronSpecies> species = getHadronSpecies();
+    long nUnreached = 0;
+
+    for (int iT = 0; iT < NT; iT++) {
+        const double Tt = T_tilde.value(iT);
+        const double e = 19.*M_PI*M_PI/12.*Tt*Tt*Tt*Tt;   // GeV^4
+        long nUnreachedT = 0;
+        #pragma omp parallel reduction(+:nUnreachedT)
+        {
+            HRGInverter inverter(species, muMargin);
+            double mu_guess[3] = {0., 0., 0.};
+            #pragma omp for schedule(dynamic, 16)
+            for (long iMu = 0; iMu < nMu; iMu++) {
+                // iMu = (iS*NQ + iQ)*NB + iB, as in iSS
+                const int iB = iMu % NB;
+                const int iQ = (iMu/NB) % NQ;
+                const int iS = iMu/(static_cast<long>(NB)*NQ);
+                const double mut[3] = {muB_tilde.value(iB),
+                                       muQ_tilde.value(iQ),
+                                       muS_tilde.value(iS)};
+                double n[3];
+                for (int a = 0; a < 3; a++) {
+                    n[a] = Tt*Tt*(Minv[a][0]*mut[0] + Minv[a][1]*mut[1]
+                                  + Minv[a][2]*mut[2]);
+                }
+                HRGInversionResult res = inverter.solve(e, n, mu_guess);
+                if (!res.converged) nUnreachedT++;
+                for (int a = 0; a < 3; a++) mu_guess[a] = res.mu[a];
+                const long idx = iT*nMu + iMu;
+                T_out[idx] = static_cast<float>(res.T);
+                P_out[idx] = static_cast<float>(res.P/hbarc3);   // GeV/fm^3
+                muB_out[idx] = static_cast<float>(res.mu[0]);
+                muQ_out[idx] = static_cast<float>(res.mu[1]);
+                muS_out[idx] = static_cast<float>(res.mu[2]);
+            }
+        }
+        nUnreached += nUnreachedT;
+        cout << "  T~ = " << Tt << " GeV (e = " << e/hbarc3
+             << " GeV/fm^3): " << nUnreachedT << " of " << nMu
+             << " nodes not reachable" << endl;
+    }
+
+    // write the tables
+    mkdir(outputDir.c_str(), 0755);
+    const float header[12] = {
+        static_cast<float>(muB_tilde.min), static_cast<float>(muQ_tilde.min),
+        static_cast<float>(muS_tilde.min), static_cast<float>(T_tilde.min),
+        static_cast<float>(muB_tilde.value(1) - muB_tilde.min),
+        static_cast<float>(muQ_tilde.value(1) - muQ_tilde.min),
+        static_cast<float>(muS_tilde.value(1) - muS_tilde.min),
+        static_cast<float>(T_tilde.value(1) - T_tilde.min),
+        static_cast<float>(NB), static_cast<float>(NQ),
+        static_cast<float>(NS), static_cast<float>(NT)};
+    const std::pair<const char*, const std::vector<float>*> tables[5] = {
+        {"t", &T_out}, {"p", &P_out}, {"mub", &muB_out}, {"muq", &muQ_out},
+        {"mus", &muS_out}};
+    for (const auto &table : tables) {
+        string filename = outputDir + "/HRG_" + table.first + "_b.dat";
+        ofstream out(filename.c_str(), ios::binary);
+        if (!out.is_open()) {
+            cout << "Error: can not open the output file: " << filename
+                 << endl;
+            exit(1);
+        }
+        out.write(reinterpret_cast<const char*>(header), sizeof(header));
+        out.write(reinterpret_cast<const char*>(table.second->data()),
+                  table.second->size()*sizeof(float));
+        out.close();
+    }
+    cout << "Wrote " << outputDir << "/HRG_{t,p,mub,muq,mus}_b.dat. "
+         << nUnreached << " of " << nNodes << " nodes ("
+         << 100.*nUnreached/nNodes << "%) lie outside the reachable region "
+         << "and use the closest allowed solution." << endl;
 }
 
 

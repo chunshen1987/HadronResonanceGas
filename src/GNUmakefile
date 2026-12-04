@@ -30,8 +30,10 @@ MAIN		=	HadronResonanceGas.e
 endif
 
 SRC		=	main.cpp particle.cpp particleList.cpp Chemical_potential.cpp Table2D.cpp Arsenal.cpp \
+			HRGThermo.cpp \
 
 INC		= 	particle.h Stopwatch.h particleList.h Chemical_potential.h Table2D.h Arsenal.h \
+			HRGThermo.h \
 
 # -------------------------------------------------
 
