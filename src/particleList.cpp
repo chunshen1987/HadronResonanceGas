@@ -674,6 +674,88 @@ void particleList::calculateSystemEOSfromTable(
 }
 
 
+//! Compute the EoS on a 4D grid of (T, muB, muQ, muS), all in GeV, and
+//! write it to filename. Columns:
+//!   T  muB  muQ  muS  e/T^4  nB/T^3  nQ/T^3  nS/T^3  P/T^4  s/T^3
+//! (the same as calculateSystemEOSfromTable). Rows are ordered with T
+//! slowest and muS fastest: row index = ((iT*nmuB + iB)*nmuQ + iQ)*nmuS + iS.
+//! Rows are written as they are computed, so large grids need little memory.
+void particleList::calculateSystemEOS4D(const GridAxis &T, const GridAxis &muB,
+                                        const GridAxis &muQ,
+                                        const GridAxis &muS,
+                                        string filename) {
+    const GridAxis* axes[4] = {&T, &muB, &muQ, &muS};
+    const char* names[4] = {"T", "muB", "muQ", "muS"};
+    for (int i = 0; i < 4; i++) {
+        if (axes[i]->n < 1) {
+            cout << "Error: calculateSystemEOS4D: the " << names[i]
+                 << " grid needs at least one point." << endl;
+            exit(1);
+        }
+    }
+    if (T.min <= 0. || T.max <= 0.) {
+        cout << "Error: calculateSystemEOS4D: the temperature grid must be "
+             << "positive." << endl;
+        exit(1);
+    }
+
+    long nPoints = static_cast<long>(T.n)*muB.n*muQ.n*muS.n;
+    cout << "calculate the 4D EOS of the system on " << T.n << " x " << muB.n
+         << " x " << muQ.n << " x " << muS.n << " = " << nPoints
+         << " points (T, muB, muQ, muS) ..." << endl;
+
+    ofstream output(filename.c_str());
+    if (!output.is_open()) {
+        cout << "Error: can not open the output file: " << filename << endl;
+        exit(1);
+    }
+    output << "# T [GeV]  muB [GeV]  muQ [GeV]  muS [GeV]  "
+           << "e/T^4  nB/T^3  nQ/T^3  nS/T^3  P/T^4  s/T^3" << endl;
+    output << "# grid: nT = " << T.n << ", nmuB = " << muB.n
+           << ", nmuQ = " << muQ.n << ", nmuS = " << muS.n
+           << " (T slowest, muS fastest)" << endl;
+
+    const double HBARC = 0.19733;
+    const double unitFac = HBARC*HBARC*HBARC;
+    for (int iT = 0; iT < T.n; iT++) {
+        double T_local = T.value(iT);
+        double T3 = T_local*T_local*T_local;
+        double T4 = T3*T_local;
+        cout << "computing for T = " << T_local << " GeV ..." << endl;
+        // cache the mu-independent terms at this temperature
+        calculate_particle_yield(T_local, 0., 0., 0.);
+        for (int iB = 0; iB < muB.n; iB++) {
+            double muB_local = muB.value(iB);
+            for (int iQ = 0; iQ < muQ.n; iQ++) {
+                double muQ_local = muQ.value(iQ);
+                for (int iS = 0; iS < muS.n; iS++) {
+                    double muS_local = muS.value(iS);
+                    calculate_particle_yieldFugacity(T_local, muB_local,
+                                                     muS_local, muQ_local);
+                    double nB = calculateSystemNetbaryonDensity();
+                    double nQ = calculateSystemNetElectricChargeDensity();
+                    double nS = calculateSystemNetStrangenessDensity();
+                    // e and P must be computed before s
+                    double ed = calculateSystemenergyDensity(T_local);
+                    double P = calculateSystemPressure(T_local);
+                    double sd = calculateSystementropyDensity(T_local);
+                    output << scientific << setw(20) << setprecision(8)
+                           << T_local << "  " << muB_local << "  "
+                           << muQ_local << "  " << muS_local << "  "
+                           << ed/T4*unitFac << "  "
+                           << nB/T3*unitFac << "  "
+                           << nQ/T3*unitFac << "  "
+                           << nS/T3*unitFac << "  "
+                           << P/T4*unitFac << "  "
+                           << sd/T3*unitFac << endl;
+                }
+            }
+        }
+    }
+    output.close();
+}
+
+
 void particleList::calculateSystemEOS2D(double mu_S, double mu_Q) {
     // calculate the EOS of given system, e, p, s as functions of T and mu_B
     // at given mu_S and mu_Q

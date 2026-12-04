@@ -11,6 +11,16 @@
 
 using namespace std;
 
+//! a uniform grid of n points from min to max (n = 1 gives just min)
+struct GridAxis {
+    double min;
+    double max;
+    int n;
+    double value(int i) const {
+        return (n > 1 ? min + i*(max - min)/(n - 1) : min);
+    }
+};
+
 class particleList {
  private:
     string particleListFilename;
@@ -56,6 +66,10 @@ class particleList {
     void calculateSystemEOS3DNS(double n_S);
 
     void calculateSystemEOSfromTable(std::vector<std::vector<double>> &points);
+
+    void calculateSystemEOS4D(const GridAxis &T, const GridAxis &muB,
+                              const GridAxis &muQ, const GridAxis &muS,
+                              string filename = "EOS4D.dat");
 
     int get_particle_idx(int particle_monval);
     void calculate_particle_chemical_potential(

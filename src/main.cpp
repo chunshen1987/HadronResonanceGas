@@ -32,6 +32,9 @@ int main() {
     //hadronList.calculateSystemEOS2DNS(0., 0.);
     //hadronList.calculateSystemEOS2DNSNQ(0., 0.4);
     //hadronList.calculateSystemEOS3DNS(0.);
+    // 4D grid in (T, muB, muQ, muS), each axis {min, max, n} in GeV
+    //hadronList.calculateSystemEOS4D({0.01, 0.19, 19}, {0., 0.8, 17},
+    //                                {-0.1, 0.1, 11}, {-0.2, 0.2, 11});
 
     // read in external tables
     string filename = "Latin_HPC_points4D.txt";
