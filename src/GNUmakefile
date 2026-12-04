@@ -47,8 +47,6 @@ INSTPATH	=	../
 $(OBJDIR)/%.o: %.cpp
 	$(CC) $(CFLAGS) -c $< -o $@
 
-%.cpp:
-	if [ -f $@ ] ; then touch $@ ; else false ; fi
 
 # -------------------------------------------------
 
@@ -77,4 +75,4 @@ install:	$(TARGET)
 		cp $(TARGET) $(INSTPATH)
 
 # --------------- Dependencies -------------------
-main.cpp : Stopwatch.h
+$(OBJDIR)/main.o : Stopwatch.h
