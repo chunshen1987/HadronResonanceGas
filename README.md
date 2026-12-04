@@ -93,7 +93,7 @@ There is no command-line interface. You choose what to compute by editing
    cp HRGEOS_PST-*.dat HRGNEOS_*.dat NEOS3D_StrangNeutral-*.bin \
       ../iSS/iSS_tables/EOS_tables/
    cp -r HRG4D ../iSS/iSS_tables/EOS_tables/
-   # urqmd for afterburner_type 1, smash for 2
+   # urqmd for afterburner_type 1, smash for 2, jam for 3
    cp NEoSBQS_*_deltafCoeff.dat NEoS4D_*_deltafCoeff.bin \
       ../iSS/iSS_tables/deltaf_tables/urqmd/
    ```
@@ -130,8 +130,8 @@ Notes:
   `HRG4D`. `writeDeltafCoefficients2D/4D` compute them at the (T, μ) stored
   in those tables. This replaces the separate ThermoCoeff_HIC code; see
   `doc/2026-12-03-deltaf-coefficients.md` for the formulas and the
-  comparison. iSS reads the 2D files only from `deltaf_tables/urqmd` and
-  `deltaf_tables/smash`, so JAM (`afterburner_type` 3) uses the UrQMD files.
+  comparison. iSS reads the 2D files from `deltaf_tables/urqmd`, `smash` or
+  `jam`, by `afterburner_type` (1, 2 or 3; PDG decays use `urqmd`).
 - The run time printed at the end ("Program totally finished in …") is CPU
   time summed over all threads, not wall time.
 

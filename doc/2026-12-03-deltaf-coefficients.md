@@ -103,8 +103,15 @@ Run time for the 2D tables of all four lists plus the 1.6M-node 4D table: 34 s w
   - The 4% nB excess with CE appears with the old tables too. The CE bulk δf doesn't preserve n.
 - **iSS tests:** `RunAutoTestViscous1`–`4` pass with the new 2D tables (SMASH CE and UrQMD 22-moment). Their residuals are the same as with the old tables, within sampling noise.
 
+## Installed in iSS
+
+iSS commit `a01858d` (on `dev`):
+
+- It replaces `deltaf_tables/{urqmd,smash}/NEoSBQS_{CE,22mom}_deltafCoeff.dat` with the new tables.
+- It adds `deltaf_tables/jam/`, and `FSSW::NEoSBQSDeltafFolder` reads that folder when `afterburner_type = 3` (before, JAM used the UrQMD files).
+- The 8 CI one-cell tests pass. With EOS 14 and bulk δf, the viscous cell reproduces Txx to 0.1% for UrQMD, SMASH and JAM with both kinds.
+- With the JAM file removed, a JAM run stops with "Can not found file: …/jam/…", which confirms the folder choice.
+
 ## Not done
 
-- **The new tables are not installed in iSS.** They are regenerated in the scratchpad for urqmd_v3.3+, SMASH, JAM and s95pv1, plus the 4D files for UrQMD.
-  - The 4D files (20 MB and 39 MB) are downloaded by `download_NEoS4D_deltafCoeffs.sh`, not tracked. They only fit a regenerated HRG4D table, which also isn't installed.
-- **iSS reads the 2D files only from `deltaf_tables/urqmd` or `deltaf_tables/smash`,** so JAM uses UrQMD's coefficients. A JAM folder would need a change in `FSSW::load_*_deltaf_NEOSBQS_table`.
+- The 4D files (20 MB and 39 MB) are downloaded by iSS's `download_NEoS4D_deltafCoeffs.sh`, not tracked. They only fit a regenerated HRG4D table, which also isn't installed in iSS. So the 4D coefficient files with the Ktilde bug remain the ones iSS uses for EOS 20.
