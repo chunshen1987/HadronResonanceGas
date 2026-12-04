@@ -40,6 +40,15 @@ int main() {
     // (1.6M nodes, ~8 min on 10 cores; see doc/2026-12-03-eos4d-inversion.md)
     //hadronList.invertSystemEOS4D({0.06, 0.16, 41}, {-0.6, 0.6, 61},
     //                             {-0.1, 0.1, 21}, {-0.3, 0.3, 31}, "HRG4D");
+    // the lower-dimensional HRG tables in iSS_tables/EOS_tables/ (name
+    // them HRGEOS_PST-<list>.dat etc. for iSS); defaults match iSS's grids
+    //hadronList.invertSystemEOS_PST({1e-3, 2.0, 2000}, "HRGEOS_PST.dat");
+    //hadronList.invertSystemEOS_NEoS2D(0, {1e-2, 2.0, 200}, 200, 0.8, 0.4,
+    //                                  "HRGNEOS_B.dat");
+    //hadronList.invertSystemEOS_NEoS2D(2, {1e-2, 2.0, 200}, 200, 0.8, 0.4,
+    //                                  "HRGNEOS_BQS.dat");
+    //hadronList.invertSystemEOS3D_StrangeNeutral({1e-2, 0.6, 60}, 40, 40,
+    //                                  0.8, 0.12, "NEOS3D_StrangNeutral.bin");
 
     // read in external tables
     string filename = "Latin_HPC_points4D.txt";

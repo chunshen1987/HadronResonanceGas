@@ -81,6 +81,21 @@ class particleList {
                            string outputDir = "HRG4D",
                            double muMargin = 0.01);
 
+    //! iSS's lower-dimensional HRG tables (iSS_tables/EOS_tables/); see
+    //! the comments in particleList.cpp for the grids and columns.
+    void invertSystemEOS_PST(GridAxis ed = {1e-3, 2.0, 2000},
+                             string filename = "HRGEOS_PST.dat");
+    //! mode 0: NEoS-B (muQ = muS = 0), 1: NEoS-BS (muQ = 0, nS = 0),
+    //! 2: NEoS-BQS (nS = 0, nQ = nQovernB*nB)
+    void invertSystemEOS_NEoS2D(int mode, GridAxis ed = {1e-2, 2.0, 200},
+                                int NnB = 200, double muBmax = 0.8,
+                                double nQovernB = 0.4,
+                                string filename = "HRGNEOS.dat");
+    void invertSystemEOS3D_StrangeNeutral(
+        GridAxis ed = {1e-2, 0.6, 60}, int NnB = 40, int NnQ = 40,
+        double muBmax = 0.8, double muQmax = 0.12,
+        string filename = "NEOS3D_StrangNeutral.bin");
+
     int get_particle_idx(int particle_monval);
     void calculate_particle_chemical_potential(
                     double Temperature, Chemical_potential* mu_tb);

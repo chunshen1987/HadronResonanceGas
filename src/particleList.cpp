@@ -8,6 +8,7 @@
 #include <iomanip>
 
 #include <sys/stat.h>
+#include <algorithm>
 
 #include "particleList.h"
 
@@ -897,6 +898,242 @@ void particleList::invertSystemEOS4D(const GridAxis &T_tilde,
          << nUnreached << " of " << nNodes << " nodes ("
          << 100.*nUnreached/nNodes << "%) lie outside the reachable region "
          << "and use the closest allowed solution." << endl;
+}
+
+
+namespace {
+
+const double kHBARC = 0.19733;
+const double kHBARC3 = kHBARC*kHBARC*kHBARC;
+
+//! iSS needs at least two points on each axis and a positive spacing
+void checkAxis(const char* func, const char* name, const GridAxis &axis,
+               bool positive) {
+    if (axis.n < 2 || !(axis.max > axis.min) || (positive && axis.min <= 0.)) {
+        cout << "Error: " << func << ": the " << name << " grid needs at "
+             << "least two points, max > min" << (positive ? " and min > 0" : "")
+             << "." << endl;
+        exit(1);
+    }
+}
+
+void writeTextRows(const string &filename, const string &header,
+                   const std::vector<std::vector<double>> &rows) {
+    ofstream out(filename.c_str());
+    if (!out.is_open()) {
+        cout << "Error: can not open the output file: " << filename << endl;
+        exit(1);
+    }
+    out << "# " << header << endl;
+    out << std::scientific << std::setprecision(6);
+    for (const auto &row : rows) {
+        for (std::size_t i = 0; i < row.size(); i++)
+            out << (i == 0 ? "" : "  ") << row[i];
+        out << endl;
+    }
+}
+
+}  // namespace
+
+
+//! iSS's HRGEOS_PST table (mu = 0): rows of e [GeV/fm^3], P [GeV/fm^3],
+//! s [1/fm^3], T [GeV], cs^2 on a uniform e grid. iSS reads the first
+//! four columns.
+void particleList::invertSystemEOS_PST(GridAxis ed, string filename) {
+    checkAxis("invertSystemEOS_PST", "e", ed, true);
+    cout << "invert the EOS at mu = 0 on " << ed.n << " e points ..." << endl;
+    const std::vector<HadronSpecies> species = getHadronSpecies();
+    std::vector<std::vector<double>> rows(ed.n);
+    long nUnreached = 0;
+    #pragma omp parallel reduction(+:nUnreached)
+    {
+        HRGInverter inverter(species);
+        inverter.setFreeCharges(false, false, false);
+        HRGThermo thermo(species);
+        const double mu0[3] = {0., 0., 0.}, n0[3] = {0., 0., 0.};
+        #pragma omp for schedule(dynamic, 8)
+        for (int i = 0; i < ed.n; i++) {
+            const double e = ed.value(i);
+            HRGInversionResult res = inverter.solve(e*kHBARC3, n0, mu0);
+            if (!res.converged) nUnreached++;
+            const double T = res.T, P = res.P/kHBARC3;
+            // cs^2 = dP/de at mu = 0, by a central difference in T
+            const double h = 1e-4*T;
+            HRGThermo::State up, dn;
+            thermo.setTemperature(T + h);
+            thermo.evaluate(mu0, up);
+            thermo.setTemperature(T - h);
+            thermo.evaluate(mu0, dn);
+            const double cs2 = (up.P - dn.P)/(up.e - dn.e);
+            rows[i] = {e, P, (e + P)/T, T, cs2};
+        }
+    }
+    writeTextRows(filename, "e [GeV/fm^3]  P [GeV/fm^3]  s [1/fm^3]  "
+                  "T [GeV]  cs^2", rows);
+    cout << "Wrote " << filename << ". " << nUnreached << " of " << ed.n
+         << " points need T outside the solver's range." << endl;
+}
+
+
+//! iSS's HRGNEOS_{B,BQS} tables (EOS_to_use 12 and 14). For each of the
+//! ed.n uniform e values, NnB rows with nB uniform in [0, nBmax(e)],
+//! where nBmax(e) is the nB at which muB = muBmax. Columns: e [GeV/fm^3],
+//! nB [1/fm^3], P [GeV/fm^3], T [GeV], muB, muS, muQ [GeV].
+//! The constraints are
+//!   mode 0 (NEoS-B):   muQ = muS = 0
+//!   mode 1 (NEoS-BS):  muQ = 0, nS = 0
+//!   mode 2 (NEoS-BQS): nS = 0, nQ = nQovernB*nB
+void particleList::invertSystemEOS_NEoS2D(int mode, GridAxis ed, int NnB,
+                                          double muBmax, double nQovernB,
+                                          string filename) {
+    const char* func = "invertSystemEOS_NEoS2D";
+    checkAxis(func, "e", ed, true);
+    if (mode < 0 || mode > 2 || NnB < 2 || !(muBmax > 0.)) {
+        cout << "Error: " << func << ": needs mode 0, 1 or 2, NnB >= 2 and "
+             << "muBmax > 0." << endl;
+        exit(1);
+    }
+    const char* names[3] = {"NEoS-B", "NEoS-BS", "NEoS-BQS"};
+    cout << "invert the " << names[mode] << " EOS on " << ed.n << " x "
+         << NnB << " (e, nB) points, nB up to muB = " << muBmax << " GeV ..."
+         << endl;
+    const std::vector<HadronSpecies> species = getHadronSpecies();
+    std::vector<std::vector<double>> rows(static_cast<long>(ed.n)*NnB);
+    long nUnreached = 0;
+    #pragma omp parallel reduction(+:nUnreached)
+    {
+        HRGInverter inverter(species);
+        inverter.setFreeCharges(true, mode == 2, mode >= 1);
+        // densities in GeV^3 for a given nB [1/fm^3]
+        auto target = [&](double nB, double n[3]) {
+            n[0] = nB*kHBARC3;
+            n[1] = (mode == 2 ? nQovernB*nB*kHBARC3 : 0.);
+            n[2] = 0.;
+        };
+        #pragma omp for schedule(dynamic, 1)
+        for (int i = 0; i < ed.n; i++) {
+            const double e = ed.value(i);
+            const double eNat = e*kHBARC3;
+            // nBmax: muB grows with nB at fixed e; bisect for muB = muBmax.
+            // e >= m_N nB bounds nB, so muB(e/m_N) is at the mu limit.
+            double lo = 0., hi = e/0.938;
+            for (int it = 0; it < 60; it++) {
+                double mid = 0.5*(lo + hi), n[3], guess[3] = {0., 0., 0.};
+                target(mid, n);
+                HRGInversionResult r = inverter.solve(eNat, n, guess);
+                if (r.mu[0] < muBmax) lo = mid; else hi = mid;
+            }
+            const double nBmax = 0.5*(lo + hi);
+            double guess[3] = {0., 0., 0.};
+            for (int j = 0; j < NnB; j++) {
+                const double nB = nBmax*j/(NnB - 1.);
+                double n[3];
+                target(nB, n);
+                HRGInversionResult r = inverter.solve(eNat, n, guess);
+                if (!r.converged) nUnreached++;
+                for (int a = 0; a < 3; a++) guess[a] = r.mu[a];
+                rows[static_cast<long>(i)*NnB + j] = {
+                    e, nB, r.P/kHBARC3, r.T, r.mu[0], r.mu[2], r.mu[1]};
+            }
+        }
+    }
+    writeTextRows(filename, "e[GeV/fm^3]  nB[1/fm^3]  P[GeV/fm^3]  T[GeV]  "
+                  "muB[GeV]  muS[GeV]  muQ[GeV]", rows);
+    cout << "Wrote " << filename << ". " << nUnreached << " of "
+         << rows.size() << " points were not reached." << endl;
+}
+
+
+//! iSS's NEOS3D_StrangNeutral table (nS = 0), read by
+//! read_FOdata::read_in_HRG_EOS_binary: float32 records {e [GeV/fm^3],
+//! nB [1/fm^3], nQ [1/fm^3], P [GeV/fm^3], T, muB, muS, muQ [GeV]}, with
+//! e slowest and nQ fastest. For each e, nB runs uniformly over
+//! [0, nBmax(e)], where nBmax(e) is the largest nB at muB = muBmax for
+//! muQ in {-muQmax, 0, muQmax}. For each (e, nB), nQ runs uniformly
+//! between its values at muQ = -muQmax and +muQmax. iSS hard-codes
+//! NnB = NnQ = 40. muQmax must stay below m_pi - 0.01 GeV, where the
+//! solver stops.
+void particleList::invertSystemEOS3D_StrangeNeutral(
+        GridAxis ed, int NnB, int NnQ, double muBmax, double muQmax,
+        string filename) {
+    const char* func = "invertSystemEOS3D_StrangeNeutral";
+    checkAxis(func, "e", ed, true);
+    if (NnB < 2 || NnQ < 2 || !(muBmax > 0.) || !(muQmax > 0.)) {
+        cout << "Error: " << func << ": needs NnB, NnQ >= 2 and positive "
+             << "muBmax, muQmax." << endl;
+        exit(1);
+    }
+    if (NnB != 40 || NnQ != 40) {
+        cout << "Warning: " << func << ": iSS reads this table with "
+             << "NnB = NnQ = 40." << endl;
+    }
+    cout << "invert the strangeness-neutral 3D EOS on " << ed.n << " x "
+         << NnB << " x " << NnQ << " (e, nB, nQ) points ..." << endl;
+    const std::vector<HadronSpecies> species = getHadronSpecies();
+    const long nRows = static_cast<long>(ed.n)*NnB;
+    std::vector<float> out(nRows*NnQ*8);
+    std::vector<double> nBmax(ed.n, 0.);
+    long nUnreached = 0;
+    #pragma omp parallel reduction(+:nUnreached)
+    {
+        HRGInverter full(species), muFixed(species);
+        // nBmax(e): only muS is solved for, at fixed muB and muQ
+        muFixed.setFreeCharges(false, false, true);
+        #pragma omp for schedule(dynamic, 1)
+        for (int i = 0; i < ed.n; i++) {
+            const double eNat = ed.value(i)*kHBARC3;
+            const double n[3] = {0., 0., 0.};
+            for (double q : {-muQmax, 0., muQmax}) {
+                const double guess[3] = {muBmax, q, 0.};
+                HRGInversionResult r = muFixed.solve(eNat, n, guess);
+                if (!r.converged) nUnreached++;
+                nBmax[i] = std::max(nBmax[i], r.n[0]/kHBARC3);
+            }
+        }
+        // nQ range: muB and muS solved for, at fixed muQ
+        muFixed.setFreeCharges(true, false, true);
+        #pragma omp for schedule(dynamic, 1)
+        for (long row = 0; row < nRows; row++) {
+            const int i = row/NnB, j = row % NnB;
+            const double e = ed.value(i), eNat = e*kHBARC3;
+            const double nB = nBmax[i]*j/(NnB - 1.);
+            const double n[3] = {nB*kHBARC3, 0., 0.};
+            double nQrange[2];
+            double guess[3] = {0., 0., 0.};
+            for (int k = 0; k < 2; k++) {
+                const double g[3] = {0., (k == 0 ? -muQmax : muQmax), 0.};
+                HRGInversionResult r = muFixed.solve(eNat, n, g);
+                if (!r.converged) nUnreached++;
+                nQrange[k] = r.n[1]/kHBARC3;
+                if (k == 0) for (int a = 0; a < 3; a++) guess[a] = r.mu[a];
+            }
+            for (int k = 0; k < NnQ; k++) {
+                const double nQ = (nQrange[0]
+                    + (nQrange[1] - nQrange[0])*k/(NnQ - 1.));
+                const double nt[3] = {nB*kHBARC3, nQ*kHBARC3, 0.};
+                HRGInversionResult r = full.solve(eNat, nt, guess);
+                if (!r.converged) nUnreached++;
+                for (int a = 0; a < 3; a++) guess[a] = r.mu[a];
+                const float rec[8] = {
+                    static_cast<float>(e), static_cast<float>(nB),
+                    static_cast<float>(nQ),
+                    static_cast<float>(r.P/kHBARC3), static_cast<float>(r.T),
+                    static_cast<float>(r.mu[0]), static_cast<float>(r.mu[2]),
+                    static_cast<float>(r.mu[1])};
+                std::copy(rec, rec + 8, out.begin() + (row*NnQ + k)*8);
+            }
+        }
+    }
+    ofstream outFile(filename.c_str(), ios::binary);
+    if (!outFile.is_open()) {
+        cout << "Error: can not open the output file: " << filename << endl;
+        exit(1);
+    }
+    outFile.write(reinterpret_cast<const char*>(out.data()),
+                  out.size()*sizeof(float));
+    outFile.close();
+    cout << "Wrote " << filename << ". " << nUnreached << " solves did not "
+         << "reach their target." << endl;
 }
 
 
