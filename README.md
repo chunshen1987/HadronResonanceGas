@@ -71,6 +71,11 @@ There is no command-line interface. You choose what to compute by editing
        // EOS_to_use 20 (4D), UrQMD only in iSS: writes HRG4D/HRG_*_b.dat
        hadronList.invertSystemEOS4D({0.06, 0.16, 41}, {-0.6, 0.6, 61},
                                     {-0.1, 0.1, 21}, {-0.3, 0.3, 31}, "HRG4D");
+       // delta f coefficients on the grids of the tables just written
+       hadronList.writeDeltafCoefficients2D("HRGNEOS_BQS-" + tag + ".dat",
+           "NEoSBQS_CE_deltafCoeff.dat", "NEoSBQS_22mom_deltafCoeff.dat");
+       hadronList.writeDeltafCoefficients4D("HRG4D",
+           "NEoS4D_CE_deltafCoeff.bin", "NEoS4D_22mom_deltafCoeff.bin");
        return 0;
    }
    ```
@@ -88,6 +93,9 @@ There is no command-line interface. You choose what to compute by editing
    cp HRGEOS_PST-*.dat HRGNEOS_*.dat NEOS3D_StrangNeutral-*.bin \
       ../iSS/iSS_tables/EOS_tables/
    cp -r HRG4D ../iSS/iSS_tables/EOS_tables/
+   # urqmd for afterburner_type 1, smash for 2
+   cp NEoSBQS_*_deltafCoeff.dat NEoS4D_*_deltafCoeff.bin \
+      ../iSS/iSS_tables/deltaf_tables/urqmd/
    ```
 
 Repeat steps 1–4 for each particle list you need.
@@ -99,6 +107,8 @@ Repeat steps 1–4 for each particle list you need.
 | `HRGNEOS_BQS-<tag>.dat` | `EOS_to_use` 14 | same as `HRGNEOS_B` | ~10 s |
 | `NEOS3D_StrangNeutral-<tag>.bin` | reader exists in iSS but is not called | 60 e values in [0.01, 0.6] GeV/fm³ × 40 nB values × 40 nQ values; nQ spans μQ = ±0.12 GeV | ~20 s |
 | `HRG4D/HRG_{t,p,mub,muq,mus}_b.dat` | `EOS_to_use` 20 | uniform in iSS's T̃, μ̃B, μ̃Q and μ̃S (see below) | ~15 min |
+| `NEoSBQS_{CE,22mom}_deltafCoeff.dat` | `EOS_to_use` 14 with `bulk_deltaf_kind` 21 (CE) or 20 (22 moments) | the grid of the `HRGNEOS_BQS` table it reads | ~1 s |
+| `NEoS4D_{CE,22mom}_deltafCoeff.bin` | `EOS_to_use` 20 with `bulk_deltaf_kind` 21 or 20 | the grid of the `HRG4D` table it reads | ~30 s |
 
 Notes:
 
@@ -115,9 +125,13 @@ Notes:
   program reports how many points that affected.
   `doc/2026-12-03-eos4d-inversion.md` covers the format, the accuracy and the
   choice of grid.
-- iSS's 4D δf coefficient files (`deltaf_tables/urqmd/NEoS4D_*_deltafCoeff.bin`)
-  are read on the grid of `HRG_t_b.dat`. A new 4D table therefore needs
-  coefficient files on the same grid if you run with δf.
+- **δf coefficients.** iSS reads the δf coefficient files on the grid of the
+  EoS table, so regenerate them whenever you regenerate `HRGNEOS_BQS` or
+  `HRG4D`. `writeDeltafCoefficients2D/4D` compute them at the (T, μ) stored
+  in those tables. This replaces the separate ThermoCoeff_HIC code; see
+  `doc/2026-12-03-deltaf-coefficients.md` for the formulas and the
+  comparison. iSS reads the 2D files only from `deltaf_tables/urqmd` and
+  `deltaf_tables/smash`, so JAM (`afterburner_type` 3) uses the UrQMD files.
 - The run time printed at the end ("Program totally finished in …") is CPU
   time summed over all threads, not wall time.
 

@@ -38,6 +38,12 @@ There are no tests or linters.
 
     The defaults reproduce iSS's grids. iSS checks that the e and nB grids are uniform and that nB starts at 0 in each e block, and it hard-codes 200 nB points (2D) and 40 × 40 (3D).
 
+    - `writeDeltafCoefficients2D` and `writeDeltafCoefficients4D` read a `HRGNEOS_*` text table or an `HRG4D` directory and write iSS's δf coefficient tables (`deltaf_tables/<afterburner>/NEoSBQS_{CE,22mom}_deltafCoeff.dat` and `NEoS4D_{CE,22mom}_deltafCoeff.bin`) at the stored (T, μ). The physics is in `DeltafCoefficients.{h,cpp}`, a port of ThermoCoeff_HIC (`../ThermoCoeff_HIC`):
+      - Chapman-Enskog: ĉ² = J31/J30, ζ̂ and η̂.
+      - 22 moments: ε_shear = 1/(2 J42) and the bulk coefficients from a 5×5 moment matrix.
+      - The CE integrals use tabulated S_k(x) = ∫ sinh^k χ / cosh χ · e^{−x cosh χ} dχ (k = 2, 6) instead of ThermoCoeff_HIC's Ktilde table. That table is zero for x ≳ 33, so ThermoCoeff_HIC's ζ̂ is wrong at low T and large μ.
+      - The quantum-statistics series is summed to convergence (up to 1000 terms), not to the EoS's 5 terms. Near μ = m for a boson, P can therefore differ from the EoS table; the drivers print the largest difference.
+
     `HRGInverter::setFreeCharges` holds the chosen chemical potentials fixed at their `mu_guess` values. `solve` first runs a plain Brent search on e(T). If that fails, it retries with temperatures where n is out of reach counted as too low, because the plain search can lock onto a false sign change there.
   - `findMuSFromNS` and `findMuSMuQFromNSNQ` need `calculate_particle_yield` to have been called at the same T first, because they use the cached fugacity path. They return `false` on failure instead of exiting, and the drivers report how many grid points failed.
   - The `calculateSystemEOS*` drivers cover different grids and constraints, and each writes its own file. 1D T scans run at fixed μ. `2D` covers (T, μB). `2DNS` imposes nS = 0 via `findMuSFromNS`. `2DNSNQ` imposes nS and nQ/nB via `findMuSMuQFromNSNQ`. `3DNS` covers (T, μB, μQ) with nS fixed. `4D` covers a full (T, μB, μQ, μS) grid, passed as `GridAxis{min, max, n}` arguments, and writes its rows as it goes. `fromTable` takes arbitrary points. The default grid is T ∈ [0.01, 0.19] GeV with 181 points. Most multi-D outputs are dimensionless (e/T⁴, n/T³, …), so check the header line each driver writes.

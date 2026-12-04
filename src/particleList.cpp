@@ -11,6 +11,7 @@
 #include <algorithm>
 
 #include "particleList.h"
+#include "DeltafCoefficients.h"
 
 using namespace std;
 
@@ -1505,4 +1506,125 @@ void particleList::printParticleContributions() {
              << partList[i]->getParticleYield() << "  "
              << partList[i]->getEnergyDensity() << endl;
     }
+}
+
+
+//! The delta f coefficients at each row (e, nB, P, T, muB, muS, muQ) of a
+//! NEoS 2D table (invertSystemEOS_NEoS2D), as iSS's FSSW reads them:
+//!   ceFile:    e, nB, c2_hat, zeta_hat [GeV/fm^3], eta_hat [GeV/fm^3]
+//!   mom22File: e, nB, eps_shear, eps_Pi_uu, eps_Pi_tr, eps_Pi_Bu,
+//!              eps_Pi_Su, eps_Pi_Qu
+//! iSS reads them for EOS_to_use = 14, so pass the HRGNEOS_BQS table.
+//! The coefficients use the converged quantum-statistics series and the
+//! EoS tables a 5-term one, so their P can differ where a boson's mu is
+//! close to its mass; the program prints the largest difference.
+void particleList::writeDeltafCoefficients2D(string eosTable, string ceFile,
+                                             string mom22File) {
+    ifstream in(eosTable.c_str());
+    if (!in.is_open()) {
+        cout << "Error: writeDeltafCoefficients2D: can not open "
+             << eosTable << endl;
+        exit(1);
+    }
+    std::vector<std::vector<double>> eos;
+    string line;
+    while (std::getline(in, line)) {
+        if (line.empty() || line[0] == '#') continue;
+        std::istringstream ss(line);
+        std::vector<double> row(7);
+        for (auto &x : row) ss >> x;
+        if (ss.fail()) {
+            cout << "Error: writeDeltafCoefficients2D: " << eosTable
+                 << " needs 7 columns (e nB P T muB muS muQ)" << endl;
+            exit(1);
+        }
+        eos.push_back(row);
+    }
+    const long n = eos.size();
+    DeltafCoefficientCalculator calc(getHadronSpecies());
+    std::vector<std::vector<double>> ce(n), mom22(n);
+    double maxRelDP = 0.;
+    #pragma omp parallel for schedule(dynamic, 64) reduction(max:maxRelDP)
+    for (long i = 0; i < n; i++) {
+        const auto &r = eos[i];
+        const double mu[3] = {r[4], r[6], r[5]};   // (muB, muQ, muS)
+        const DeltafCoefficients c = calc.compute(r[3], mu);
+        ce[i] = {r[0], r[1], c.c2_hat, c.zeta_hat, c.eta_hat};
+        mom22[i] = {r[0], r[1], c.eps_shear, c.eps_Pi_uu, c.eps_Pi_tr,
+                    c.eps_Pi_B, c.eps_Pi_S, c.eps_Pi_Q};
+        maxRelDP = std::max(maxRelDP, std::abs(c.P/r[2] - 1.));
+    }
+    writeTextRows(ceFile, "e(GeV/fm^3)  rho_B(1/fm^3)  c2_hat  "
+                  "zeta_hat(GeV/fm^3)  eta_hat(GeV/fm^3)", ce);
+    writeTextRows(mom22File, "e(GeV/fm^3)  rho_B(1/fm^3)  eps_shear  "
+                  "eps_Pi_uu  eps_Pi_tr  eps_Pi_Bu  eps_Pi_Su  eps_Pi_Qu",
+                  mom22);
+    cout << "Wrote " << ceFile << " and " << mom22File << " (" << n
+         << " points). P from the converged series differs from the "
+         << "table's P by at most " << 100.*maxRelDP << "%." << endl;
+}
+
+
+//! The delta f coefficients at each node of a 4D table
+//! (invertSystemEOS4D), for iSS's EOS_4D::read_dfCoeffs_binary: no
+//! header, then one float32 record per node, in the node order of
+//! HRG_t_b.dat: {c2_hat, zeta_hat, eta_hat} in ceFile and {eps_shear,
+//! eps_Pi_uu, eps_Pi_tr, eps_Pi_Bu, eps_Pi_Su, eps_Pi_Qu} in mom22File.
+void particleList::writeDeltafCoefficients4D(string eosDir, string ceFile,
+                                             string mom22File) {
+    const char* names[5] = {"t", "mub", "muq", "mus", "p"};
+    std::vector<float> table[5];
+    std::vector<float> header0;
+    for (int k = 0; k < 5; k++) {
+        string filename = eosDir + "/HRG_" + names[k] + "_b.dat";
+        ifstream in(filename.c_str(), ios::binary);
+        if (!in.is_open()) {
+            cout << "Error: writeDeltafCoefficients4D: can not open "
+                 << filename << endl;
+            exit(1);
+        }
+        std::vector<float> header(12);
+        in.read(reinterpret_cast<char*>(header.data()), 12*sizeof(float));
+        float x;
+        while (in.read(reinterpret_cast<char*>(&x), sizeof(float)))
+            table[k].push_back(x);
+        const double nNodes = static_cast<double>(header[8])*header[9]
+                              *header[10]*header[11];
+        if (k == 0) header0 = header;
+        if (header != header0 || table[k].size() != nNodes) {
+            cout << "Error: writeDeltafCoefficients4D: " << filename
+                 << " does not match the grid of HRG_t_b.dat" << endl;
+            exit(1);
+        }
+    }
+    const long n = table[0].size();
+    DeltafCoefficientCalculator calc(getHadronSpecies());
+    std::vector<float> ce(3*n), mom22(6*n);
+    double maxRelDP = 0.;
+    #pragma omp parallel for schedule(dynamic, 256) reduction(max:maxRelDP)
+    for (long i = 0; i < n; i++) {
+        const double mu[3] = {table[1][i], table[2][i], table[3][i]};
+        const DeltafCoefficients c = calc.compute(table[0][i], mu);
+        const double cev[3] = {c.c2_hat, c.zeta_hat, c.eta_hat};
+        const double mv[6] = {c.eps_shear, c.eps_Pi_uu, c.eps_Pi_tr,
+                              c.eps_Pi_B, c.eps_Pi_S, c.eps_Pi_Q};
+        for (int k = 0; k < 3; k++) ce[3*i + k] = static_cast<float>(cev[k]);
+        for (int k = 0; k < 6; k++) mom22[6*i + k] = static_cast<float>(mv[k]);
+        maxRelDP = std::max(maxRelDP, std::abs(c.P/table[4][i] - 1.));
+    }
+    const std::pair<const string*, const std::vector<float>*> files[2] = {
+        {&ceFile, &ce}, {&mom22File, &mom22}};
+    for (const auto &f : files) {
+        ofstream out(f.first->c_str(), ios::binary);
+        if (!out.is_open()) {
+            cout << "Error: can not open the output file: " << *f.first
+                 << endl;
+            exit(1);
+        }
+        out.write(reinterpret_cast<const char*>(f.second->data()),
+                  f.second->size()*sizeof(float));
+    }
+    cout << "Wrote " << ceFile << " and " << mom22File << " (" << n
+         << " nodes). P from the converged series differs from the "
+         << "table's P by at most " << 100.*maxRelDP << "%." << endl;
 }

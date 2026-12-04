@@ -96,6 +96,19 @@ class particleList {
         double muBmax = 0.8, double muQmax = 0.12,
         string filename = "NEOS3D_StrangNeutral.bin");
 
+    //! iSS's delta f coefficient tables (iSS_tables/deltaf_tables/),
+    //! computed at the (T, mu) of an EoS table written above, so the two
+    //! share a grid. 2D: reads a HRGNEOS_* text table and writes the
+    //! NEoSBQS_{CE,22mom}_deltafCoeff.dat text tables. 4D: reads the
+    //! HRG_{t,p,mub,muq,mus}_b.dat files in eosDir and writes the
+    //! NEoS4D_{CE,22mom}_deltafCoeff.bin binary tables.
+    void writeDeltafCoefficients2D(
+        string eosTable, string ceFile = "NEoSBQS_CE_deltafCoeff.dat",
+        string mom22File = "NEoSBQS_22mom_deltafCoeff.dat");
+    void writeDeltafCoefficients4D(
+        string eosDir = "HRG4D", string ceFile = "NEoS4D_CE_deltafCoeff.bin",
+        string mom22File = "NEoS4D_22mom_deltafCoeff.bin");
+
     int get_particle_idx(int particle_monval);
     void calculate_particle_chemical_potential(
                     double Temperature, Chemical_potential* mu_tb);

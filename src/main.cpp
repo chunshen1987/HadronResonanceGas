@@ -49,6 +49,12 @@ int main() {
     //                                  "HRGNEOS_BQS.dat");
     //hadronList.invertSystemEOS3D_StrangeNeutral({1e-2, 0.6, 60}, 40, 40,
     //                                  0.8, 0.12, "NEOS3D_StrangNeutral.bin");
+    // delta f coefficients (Chapman-Enskog and 22-moment) on the grid of
+    // an EoS table above, for iSS_tables/deltaf_tables/<afterburner>/
+    //hadronList.writeDeltafCoefficients2D("HRGNEOS_BQS.dat",
+    //    "NEoSBQS_CE_deltafCoeff.dat", "NEoSBQS_22mom_deltafCoeff.dat");
+    //hadronList.writeDeltafCoefficients4D("HRG4D",
+    //    "NEoS4D_CE_deltafCoeff.bin", "NEoS4D_22mom_deltafCoeff.bin");
 
     // read in external tables
     string filename = "Latin_HPC_points4D.txt";
