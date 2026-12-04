@@ -42,8 +42,8 @@ There is no command-line interface. You choose what to compute by editing
 
    `EOS/pdg-SMASH.dat` and `EOS/pdg-JAM.dat` are filtered from iSS's full
    tables with `utilities/filter_pdg.py`, which drops leptons, heavy flavour
-   and K_L/K_S (see the script header). Current iSS does not yet read JAM
-   HRG tables: with `afterburner_type = 3` it sets `regulateEOS = 0`.
+   and K_L/K_S (see the script header). iSS (since commit `c12e1ef`) uses
+   the JAM tables when `afterburner_type = 3`.
 
 2. **Replace the body of `main()`** with the calls for the tables you want.
    The current `main()` also reads `Latin_HPC_points4D.txt` and exits if that

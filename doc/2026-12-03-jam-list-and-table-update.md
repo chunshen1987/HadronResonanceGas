@@ -47,9 +47,6 @@ The eight iSS sampling tests pass with the regenerated UrQMD, SMASH and s95pv1 t
 
 ## Limitations
 
-- **iSS doesn't use the JAM tables yet.**
-  - `read_FOdata` forces `regulateEOS = 0` for `afterburner_type = 3`, with the message "JAM HRG EOS tables are unavailable".
-  - `read_in_HRG_EOS` falls back to the `s95pv1` file names for any afterburner other than UrQMD or SMASH.
-  - `tests/TestJAMTransport.py`, iSS's README and `doc/music_eos_afterburner_selection.md` state this behaviour.
+- **iSS used the JAM tables only after a code change.** When the tables were made, `read_FOdata` forced `regulateEOS = 0` for `afterburner_type = 3`, and `read_in_HRG_EOS` fell back to the `s95pv1` files. iSS commit `c12e1ef` (on `dev`) loads the `-JAM` tables and treats JAM like the other afterburners. With EoS 14, the sampled JAM gas reproduces the one-cell fixture's T⁰⁰ to 0.1% and nB to 0.2%.
 - **iSS's `.gitignore` hides the new files.** Its `*.DAT` pattern matches `.dat` on the case-insensitive repository, so the new JAM tables need `git add -f`, as the existing tables did. The same holds for `EOS/pdg-JAM.dat` here, because of `*.dat`.
 - **The 4D HRG4D table was not installed.** It isn't tracked in iSS, and the 4D δf coefficient files are read on its grid.
