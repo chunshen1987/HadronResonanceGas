@@ -115,11 +115,14 @@ void particle::calculateParticleYield(double Temperature, double mu_B,
     double prefactor_Neq = mass*mass*Temperature;
 
     // cache all mu-independent terms, so that
-    // calculateParticleYieldFugacity works for any mu at this temperature
+    // calculateParticleYieldFugacity works for any mu at this temperature.
+    // The scaled Bessel functions exp(x) K_n(x) are combined with
+    // exp(n (mu - m)/T) instead of computing lambda^n and K_n(n m/T)
+    // separately, which overflows/underflows to inf*0 = NaN at low T.
     for (int n = 1; n <= trunOrder_; n++) {
         double arg = n*mbeta;  // argument inside bessel functions
         double theta = pow(-sign, n-1);
-        double K_2 = gsl_sf_bessel_Kn(2, arg);
+        double K_2 = gsl_sf_bessel_Kn_scaled(2, arg);
         yieldCached[n-1] = prefactor*prefactor_Neq*theta/n*K_2;
     }
     calculateParticleYieldFugacity(Temperature, mu_B, mu_S, mu_Q);
@@ -132,7 +135,7 @@ void particle::calculateParticleYieldFugacity(double T, double muB, double muS,
                                               double muQ) {
     double N_eq = 0.0;                  // equilibrium contribution
     calculateChemicalpotential(muB, muS, muQ);
-    double lambda = exp(mu_/T);          // fugacity factor
+    double lambda = exp((mu_ - mass)/T);  // fugacity times exp(-m/T)
     double fugacity = 1;
     for (int n = 1; n <= nTerms_; n++) {
         fugacity *= lambda;
@@ -148,10 +151,10 @@ double particle::calculateEnergydensity(double Temperature) {
     double prefactor = gspin/(2*M_PI*M_PI)*pow(mass, 4);
     for (int j = 0; j < nTerms_; j++) {
         double arg = (j+1)*mass/Temperature;
-        double lambda = exp(mu_/Temperature);
-        results += (pow((-1.0)*sign, j)*pow(lambda, j+1)
-                    *(3.*gsl_sf_bessel_Kn(2, arg)/(arg*arg)
-                      + gsl_sf_bessel_Kn(1, arg)/arg));
+        double boltz = exp((j+1)*(mu_ - mass)/Temperature);
+        results += (pow((-1.0)*sign, j)*boltz
+                    *(3.*gsl_sf_bessel_Kn_scaled(2, arg)/(arg*arg)
+                      + gsl_sf_bessel_Kn_scaled(1, arg)/arg));
     }
     results = results*prefactor;
     ed = results/pow(hbarC, 3);    // unit: GeV/fm^3
@@ -165,9 +168,9 @@ double particle::calculatePressure(double Temperature) {
     double prefactor = gspin/(2*M_PI*M_PI)*pow(mass, 2)*pow(Temperature, 2);
     for (int j = 0; j < nTerms_; j++) {
         double arg = (j+1)*mass/Temperature;
-        double lambda = exp(mu_/Temperature);
+        double boltz = exp((j+1)*(mu_ - mass)/Temperature);
         results += (pow((-1.0)*sign, j)/pow(j+1., 2)
-                    *pow(lambda, j+1)*gsl_sf_bessel_Kn(2, arg));
+                    *boltz*gsl_sf_bessel_Kn_scaled(2, arg));
     }
     results = results*prefactor;
     pressure = results/pow(hbarC, 3);    // unit : GeV/fm^3
@@ -194,9 +197,9 @@ double particle::calculate_dndmu(double Temperature) {
     double prefactor = gspin/(2*M_PI*M_PI)*mass*mass;
     for (int j = 0; j < nTerms_; j++) {
         double arg = (j+1)*mass/Temperature;
-        double lambda = exp(mu_/Temperature);
+        double boltz = exp((j+1)*(mu_ - mass)/Temperature);
         results +=
-            pow((-1.0)*sign, j)*pow(lambda, j+1)*gsl_sf_bessel_Kn(2, arg);
+            pow((-1.0)*sign, j)*boltz*gsl_sf_bessel_Kn_scaled(2, arg);
     }
     results = results*prefactor/pow(hbarC, 3);
     return(results);
@@ -210,9 +213,9 @@ double particle::calculate_dPoverTdmu(double Temperature) {
     double prefactor = gspin/(2*M_PI*M_PI)*mass*mass;
     for (int j = 0; j < nTerms_; j++) {
         double arg = (j+1)*mass/Temperature;
-        double lambda = exp(mu_/Temperature);
-        results += (pow((-1.0)*sign, j)*pow(lambda, j+1)/(j+1)
-                    *gsl_sf_bessel_Kn(2, arg));
+        double boltz = exp((j+1)*(mu_ - mass)/Temperature);
+        results += (pow((-1.0)*sign, j)*boltz/(j+1)
+                    *gsl_sf_bessel_Kn_scaled(2, arg));
     }
     results = results*prefactor/pow(hbarC, 3);
     return(results);
@@ -227,10 +230,10 @@ double particle::calculate_deoverTdmu(double Temperature) {
                         /(Temperature*Temperature));
     for (int j = 0; j < nTerms_; j++) {
         double arg = (j+1)*mass/Temperature;
-        double lambda = exp(mu_/Temperature);
-        results += (pow((-1.0)*sign, j)*pow(lambda, j+1)*(j+1)
-                    *(3*gsl_sf_bessel_Kn(2, arg)/(arg*arg)
-                      + gsl_sf_bessel_Kn(1, arg)/arg));
+        double boltz = exp((j+1)*(mu_ - mass)/Temperature);
+        results += (pow((-1.0)*sign, j)*boltz*(j+1)
+                    *(3*gsl_sf_bessel_Kn_scaled(2, arg)/(arg*arg)
+                      + gsl_sf_bessel_Kn_scaled(1, arg)/arg));
     }
     results = results*prefactor/pow(hbarC, 3);
     return(results);
