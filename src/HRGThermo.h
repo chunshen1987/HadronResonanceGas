@@ -61,6 +61,7 @@ struct HRGInversionResult {
     double mu[3];       // (muB, muQ, muS) [GeV]
     double P;           // [GeV^4]
     double e, n[3];     // the values reached at the solution
+    bool muReached;     // n is reproduced at T
     bool converged;
 };
 
@@ -71,9 +72,17 @@ class HRGInverter {
                 double Tmax = 0.5);
 
     //! e [GeV^4] and n = (nB, nQ, nS) [GeV^3]. mu_guess is used as the
-    //! starting point for the chemical potentials (it must be allowed).
+    //! starting point for the free chemical potentials; the fixed ones
+    //! (see setFreeCharges) are held at their mu_guess values, and their
+    //! entries in n are ignored.
     HRGInversionResult solve(double e, const double n[3],
                              const double mu_guess[3]);
+
+    //! choose which of (muB, muQ, muS) are solved for; the default is all
+    //! three. With none free, solve only finds T at the given mu.
+    void setFreeCharges(bool B, bool Q, bool S) {
+        free_[0] = B; free_[1] = Q; free_[2] = S;
+    }
 
  private:
     //! minimize P(mu) - mu.n at the cached T; true if n is reproduced
@@ -81,12 +90,20 @@ class HRGInverter {
     //! damped Newton iterations from the given mu
     bool newtonMu(const double n[3], double mu[3]);
     double objective(const double n[3], const double mu[3]) const;
+    //! sum over the free charges of mu_a n_a
+    double freeDot(const double mu[3], const double n[3]) const;
     double energyAt(double T, const double n[3], double mu[3],
                     bool &muConverged);
+    //! Brent's method on T in [Tlow, Tmax]; with needReachable,
+    //! temperatures where n is out of reach count as too low
+    HRGInversionResult solveT(double e, const double n[3],
+                              const double mu_guess[3], bool needReachable,
+                              double Tlow);
 
     HRGThermo thermo_;
     double muMargin_;
     double Tmin_, Tmax_;
+    bool free_[3] = {true, true, true};
 };
 
 #endif  // SRC_HRGTHERMO_H_

@@ -122,21 +122,31 @@ bool solveSPD3(const double A[3][3], const double b[3], double x[3]) {
 }  // namespace
 
 
+double HRGInverter::freeDot(const double mu[3], const double n[3]) const {
+    double s = 0.;
+    for (int a = 0; a < 3; a++) if (free_[a]) s += mu[a]*n[a];
+    return(s);
+}
+
+
 double HRGInverter::objective(const double n[3], const double mu[3]) const {
     HRGThermo::State st;
     thermo_.evaluate(mu, st);
-    return(st.P - (mu[0]*n[0] + mu[1]*n[1] + mu[2]*n[2]));
+    return(st.P - freeDot(mu, n));
 }
 
 
 bool HRGInverter::solveMu(const double n[3], double mu[3]) {
-    const double start[3] = {mu[0], mu[1], mu[2]};
+    bool startAtZero = true;
+    for (int a = 0; a < 3; a++) startAtZero = startAtZero && (!free_[a] || mu[a] == 0.);
     if (newtonMu(n, mu)) return(true);
-    if (start[0] == 0. && start[1] == 0. && start[2] == 0.) return(false);
+    if (startAtZero) return(false);
     // A warm start on the edge of the allowed region can get stuck there
-    // when the Newton step points outwards; retry from mu = 0, which is
-    // always inside, and keep the better of the two.
-    double mu0[3] = {0., 0., 0.};
+    // when the Newton step points outwards; retry with the free mu = 0,
+    // which is inside whenever the fixed ones allow it, and keep the
+    // better of the two.
+    double mu0[3];
+    for (int a = 0; a < 3; a++) mu0[a] = free_[a] ? 0. : mu[a];
     bool ok0 = newtonMu(n, mu0);
     if (ok0 || objective(n, mu0) < objective(n, mu)) {
         for (int a = 0; a < 3; a++) mu[a] = mu0[a];
@@ -152,11 +162,12 @@ bool HRGInverter::newtonMu(const double n[3], double mu[3]) {
     const double T = thermo_.temperature();
     HRGThermo::State st;
     thermo_.evaluate(mu, st, true);
-    double G = st.P - (mu[0]*n[0] + mu[1]*n[1] + mu[2]*n[2]);
+    double G = st.P - freeDot(mu, n);
     double tol[3];
     auto converged = [&](const HRGThermo::State &s) {
         bool ok = true;
         for (int a = 0; a < 3; a++) {
+            if (!free_[a]) continue;
             tol[a] = 1e-10*(std::abs(n[a]) + T*s.chi[a][a]) + 1e-300;
             ok = ok && std::abs(s.n[a] - n[a]) <= tol[a];
         }
@@ -166,16 +177,19 @@ bool HRGInverter::newtonMu(const double n[3], double mu[3]) {
     for (int iter = 0; iter < maxIter; iter++) {
         if (converged(st)) return(true);
         double grad[3], d[3];
-        for (int a = 0; a < 3; a++) grad[a] = st.n[a] - n[a];
+        for (int a = 0; a < 3; a++) grad[a] = free_[a] ? st.n[a] - n[a] : 0.;
         // Newton direction; add a small ridge if chi is numerically singular
         double H[3][3];
         double ridge = 0.;
         double trace = st.chi[0][0] + st.chi[1][1] + st.chi[2][2];
         bool solved = false;
         for (int attempt = 0; attempt < 20 && !solved; attempt++) {
+            // fixed charges: unit row and column, zero gradient, so d_a = 0
             for (int a = 0; a < 3; a++)
                 for (int b = 0; b < 3; b++)
-                    H[a][b] = st.chi[a][b] + (a == b ? ridge : 0.);
+                    H[a][b] = (free_[a] && free_[b])
+                        ? st.chi[a][b] + (a == b ? ridge : 0.)
+                        : (a == b ? 1. : 0.);
             double minus_grad[3] = {-grad[0], -grad[1], -grad[2]};
             solved = solveSPD3(H, minus_grad, d);
             ridge = (ridge == 0. ? 1e-14*trace + 1e-300 : ridge*10.);
@@ -191,13 +205,12 @@ bool HRGInverter::newtonMu(const double n[3], double mu[3]) {
             for (int a = 0; a < 3; a++) trial[a] = mu[a] + alpha*d[a];
             if (thermo_.isValid(trial, muMargin_)) {
                 thermo_.evaluate(trial, trial_state, true);
-                double G_trial = (trial_state.P
-                    - (trial[0]*n[0] + trial[1]*n[1] + trial[2]*n[2]));
+                double G_trial = trial_state.P - freeDot(trial, n);
                 // Armijo condition, with slack for round-off near the
                 // minimum; G's round-off scales with |P| + |mu.n|
-                double scale = (std::abs(st.P)
-                    + std::abs(mu[0]*n[0]) + std::abs(mu[1]*n[1])
-                    + std::abs(mu[2]*n[2]));
+                double scale = std::abs(st.P);
+                for (int a = 0; a < 3; a++)
+                    if (free_[a]) scale += std::abs(mu[a]*n[a]);
                 if (G_trial <= G + 1e-4*alpha*slope + 1e-13*scale) {
                     accepted = true;
                     G = G_trial;
@@ -233,21 +246,50 @@ double HRGInverter::energyAt(double T, const double n[3], double mu[3],
 
 HRGInversionResult HRGInverter::solve(double e, const double n[3],
                                       const double mu_guess[3]) {
+    // The plain search on e(T) is fast and its converged results are
+    // solutions. It can fail on a reachable target when it locks onto a
+    // false sign change at a T where n is out of reach; then retry with
+    // such T counted as too low. If neither converges, no hadron gas
+    // reaches the target: keep the plain result, which matches e with mu
+    // at its limit.
+    HRGInversionResult res = solveT(e, n, mu_guess, false, Tmin_);
+    if (res.converged) return(res);
+    // n is out of reach at the T found, so a solution lies above it
+    HRGInversionResult strict = solveT(e, n, mu_guess, true,
+                                       res.muReached ? Tmin_ : res.T);
+    return(strict.converged ? strict : res);
+}
+
+
+HRGInversionResult HRGInverter::solveT(double e, const double n[3],
+                                       const double mu_guess[3],
+                                       bool needReachable, double Tlow) {
     double mu[3] = {mu_guess[0], mu_guess[1], mu_guess[2]};
-    if (!thermo_.isValid(mu, muMargin_)) mu[0] = mu[1] = mu[2] = 0.;
+    if (!thermo_.isValid(mu, muMargin_)) {
+        for (int a = 0; a < 3; a++) if (free_[a]) mu[a] = 0.;
+    }
 
     bool muOK = false;
     bool T_clamped = false;
     double T_sol;
-    // e(T) at fixed n increases with T: bracket the root in [Tmin, Tmax]
-    double a = Tmin_, b = Tmax_;
-    double fa = energyAt(a, n, mu, muOK) - e;
+    // e(T) at fixed n increases with T: bracket the root in [Tmin, Tmax].
+    // Where n cannot be reached at T (mu stops at its limit), the e found
+    // there is meaningless; since the reachable densities grow with T,
+    // the solution lies at a higher T, so count such T as e too low.
+    // Without this, Brent's method can lock onto a false sign change.
+    // With needReachable = false, the plain e(T) - e is used.
+    auto f = [&](double T) {
+        double eT = energyAt(T, n, mu, muOK);
+        return((muOK || !needReachable) ? eT - e : -std::abs(e));
+    };
+    double a = Tlow, b = Tmax_;
+    double fa = f(a);
     double mu_a[3] = {mu[0], mu[1], mu[2]};
     if (fa >= 0.) {
         T_sol = a;
         T_clamped = (fa > 1e-10*e);
     } else {
-        double fb = energyAt(b, n, mu, muOK) - e;
+        double fb = f(b);
         if (fb <= 0.) {
             T_sol = b;
             T_clamped = (fb < -1e-10*e);
@@ -267,6 +309,10 @@ HRGInversionResult HRGInverter::solve(double e, const double n[3],
                 double tol1 = 2.*eps*std::abs(b) + 0.5*xtol;
                 double xm = 0.5*(c - b);
                 if (std::abs(xm) <= tol1 || std::abs(fb) <= 1e-12*e) break;
+                // a bracket around the T where n comes into reach, with e
+                // already too high there: the target is out of reach
+                if (needReachable && std::abs(xm) < 5e-8
+                    && (fb == -std::abs(e) || fc == -std::abs(e))) break;
                 if (std::abs(ee) >= tol1 && std::abs(fa) > std::abs(fb)) {
                     double s = fb/fa, p, q;
                     if (a == c) {
@@ -292,7 +338,7 @@ HRGInversionResult HRGInverter::solve(double e, const double n[3],
                 }
                 a = b; fa = fb;
                 b += (std::abs(d) > tol1 ? d : (xm >= 0. ? tol1 : -tol1));
-                fb = energyAt(b, n, mu, muOK) - e;
+                fb = f(b);
             }
             T_sol = b;
         }
@@ -309,6 +355,7 @@ HRGInversionResult HRGInverter::solve(double e, const double n[3],
     }
     res.P = st.P;
     res.e = st.e;
+    res.muReached = muOK;
     res.converged = (muOK && !T_clamped
                      && std::abs(st.e - e) <= 1e-8*std::abs(e));
     return(res);
