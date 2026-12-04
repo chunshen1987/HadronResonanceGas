@@ -10,7 +10,12 @@
 ##			distclean	remove all objectsfiles and binaries
 ##  
 
-CC := g++-13
+# Use the newest versioned GNU g++ (g++-N) on the PATH, else plain g++.
+# On macOS, plain g++ is Apple clang, which does not support -fopenmp,
+# so install GCC (e.g. via Homebrew). Override with: make CC=<compiler>
+CC := $(shell for v in $$(seq 30 -1 9); do \
+          command -v g++-$$v >/dev/null 2>&1 && { echo g++-$$v; exit 0; }; \
+      done; echo g++)
 CFLAGS := -g -O3 $(shell gsl-config --cflags) -fopenmp
 
 RM		=	rm -f

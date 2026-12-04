@@ -8,7 +8,7 @@ Computes the equation of state (EoS) of a non-interacting hadron resonance gas (
 
 ## Build & run
 
-The build uses `src/GNUmakefile` (requires GSL via `gsl-config` and an OpenMP-capable g++; the compiler is hard-coded as `CC := g++-13`; override it with e.g. `make CC=g++-15` if that binary is missing).
+The build uses `src/GNUmakefile` (requires GSL via `gsl-config` and an OpenMP-capable GNU g++). The makefile uses the newest versioned `g++-N` on the PATH, falling back to plain `g++`; override it with `make CC=<compiler>`. On macOS, plain `g++` is Apple clang, which has no OpenMP, so install GCC, e.g. via Homebrew.
 
 ```bash
 cd src && make            # builds src/HadronResonanceGas.e (objects in src/obj/)
